@@ -16,10 +16,8 @@
     "test:watch": "jest --watch",
     "test:cov": "jest --coverage",
     "test:e2e": "jest --config ./test/jest-e2e.json",
-    
     "docker:dev": "docker compose --profile always --profile default up -d",
     "docker:stop": "docker compose down",
-    
     "db:migration": "docker compose exec app npx typeorm-ts-node-commonjs -d src/common/databases/postgre.config.ts migration:generate src/common/databases/migrations/$npm_config_name",
     "db:migrate:run": "docker compose exec app npx typeorm-ts-node-commonjs -d src/common/databases/postgre.config.ts migration:run",
     "db:migrate:revert": "docker compose exec app npx typeorm-ts-node-commonjs -d src/common/databases/postgre.config.ts migration:revert",
@@ -28,14 +26,20 @@
     "db:create-custom": "docker compose exec app sh -c 'echo \"import { MigrationInterface, QueryRunner } from \\\"typeorm\\\"; export class $0 implements MigrationInterface { public async up(queryRunner: QueryRunner): Promise<void> {} public async down(queryRunner: QueryRunner): Promise<void> {} }\" > src/common/databases/migrations/$0.ts'"
   },
   "dependencies": {
-    "@nestjs/common": "^10.0.0",
-    "@nestjs/core": "^10.0.0",
-    "@nestjs/platform-express": "^10.0.0",
-    "@nestjs/typeorm": "^10.0.2",
     "@aws-sdk/client-s3": "^3.525.0",
+    "@nestjs/common": "^10.0.0",
+    "@nestjs/config": "^4.0.1",
+    "@nestjs/core": "^10.0.0",
+    "@nestjs/jwt": "^11.0.0",
+    "@nestjs/platform-express": "^10.0.0",
+    "@nestjs/swagger": "^8.1.1",
+    "@nestjs/typeorm": "^10.0.2",
+    "class-transformer": "^0.5.1",
+    "class-validator": "^0.14.1",
     "compression": "^1.7.5",
     "helmet": "^8.0.0",
     "ioredis": "^5.3.2",
+    "jsonwebtoken": "^9.0.2",
     "nodemailer": "^6.9.11",
     "pg": "^8.11.3",
     "reflect-metadata": "^0.2.0",
@@ -64,8 +68,8 @@
     "ts-loader": "^9.4.3",
     "ts-node": "^10.9.1",
     "tsconfig-paths": "^4.2.0",
-    "typescript": "^5.1.3",
-    "typeorm-extension": "^3.5.0"
+    "typeorm-extension": "^3.5.0",
+    "typescript": "^5.1.3"
   },
   "jest": {
     "moduleFileExtensions": [
