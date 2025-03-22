@@ -21,8 +21,10 @@ jobs:
       - name: Set up SSH Key
         run: |
           mkdir -p ~/.ssh
+          eval "$(ssh-agent -s)"  # SSH 에이전트 시작
           echo "${{ secrets.SSH_PRIVATE_KEY }}" | tr -d '\r' | ssh-add -
           ssh-keyscan -H ${{ secrets.EC2_HOST }} >> ~/.ssh/known_hosts
+          chmod 600 ~/.ssh/known_hosts
 
       - name: Deploy to Server
         run: |
