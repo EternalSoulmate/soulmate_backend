@@ -1,31 +1,13 @@
 import { IsEmail, IsIn, IsNotEmpty, IsString } from 'class-validator';
 import { ApiProperty } from '@nestjs/swagger';
 
-export type SocialType = 'kakao' | 'google' | 'apple';
+export type TokenProvider = 'kakao' | 'google' | 'apple' | 'email';
 
 export const AUTH_ROUTES = {
   BASE: 'auth',
   LOGIN: 'login',
   REFRESH: 'refresh'
 };
-
-export class TokenPayloadDto {
-  @ApiProperty({
-    description: '사용자 ID',
-    example: '123e4567-e89b-12d3-a456-426614174000',
-  })
-  @IsNotEmpty()
-  @IsString()
-  sub: string;
-
-  @ApiProperty({
-    description: '사용자 이름',
-    example: '홍길동',
-  })
-  @IsNotEmpty()
-  @IsString()
-  username: string;
-}
 
 export class AuthUserDto {
   @ApiProperty({
@@ -59,7 +41,7 @@ export class AuthUserDto {
   })
   @IsNotEmpty()
   @IsIn(['kakao', 'google', 'apple'])
-  provider: SocialType;
+  provider: TokenProvider;
 
   @ApiProperty({
     description: '소셜 로그인 제공자의 사용자 ID',
@@ -129,37 +111,3 @@ export class ErrorResponseDto {
   })
   error: string;
 }
-
-export class SocialProfileDto {
-  @ApiProperty({
-    description: '소셜 로그인 제공자의 사용자 ID',
-    example: '12345678',
-  })
-  @IsNotEmpty()
-  @IsString()
-  id: string;
-
-  @ApiProperty({
-    description: '사용자 이름',
-    example: '홍길동',
-  })
-  @IsNotEmpty()
-  @IsString()
-  name: string;
-
-  @ApiProperty({
-    description: '이메일 주소',
-    example: 'user@example.com',
-  })
-  @IsNotEmpty()
-  @IsEmail()
-  email: string;
-
-  @ApiProperty({
-    description: '프로필 사진 URL',
-    example: 'https://example.com/profile.jpg',
-  })
-  @IsNotEmpty()
-  @IsString()
-  picture: string;
-} 

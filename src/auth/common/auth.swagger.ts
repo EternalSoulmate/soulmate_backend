@@ -1,6 +1,6 @@
 import { applyDecorators } from '@nestjs/common';
-import { ApiBody, ApiOperation, ApiResponse, ApiTags, ApiUnauthorizedResponse, ApiBearerAuth, ApiParam } from '@nestjs/swagger';
-import { SocialLoginDto, TokenResponseDto } from '../dto/login.dto';
+import { ApiBody, ApiOperation, ApiResponse, ApiTags, ApiUnauthorizedResponse, ApiBearerAuth, ApiParam, ApiQuery } from '@nestjs/swagger';
+import { LoginDto, TokenInfo } from '../dto/login.dto';
 import { RefreshTokenDto } from '../dto/refresh.dto';
 import { ErrorResponseDto } from '../dto/common.dto';
 
@@ -35,9 +35,33 @@ export const authSwagger = {
       summary: '소셜 로그인 API', 
       description: '소셜 로그인을 통해 인증합니다.' 
     }),
-    ApiBody({ type: SocialLoginDto }),
-    apiResponses.success(TokenResponseDto, '로그인 성공'),
+    ApiBody({ type: LoginDto }),
+    apiResponses.success(TokenInfo, '로그인 성공'),
     apiResponses.unauthorized()
+  ),
+
+  /**
+   * 소셜 로그인 콜백 API에 대한 Swagger 문서를 설정합니다.
+   */
+  socialCallback: () => applyDecorators(
+    ApiOperation({ 
+      summary: '소셜 로그인 콜백 API', 
+      description: '소셜 로그인 인증 후 콜백 처리를 위한 API입니다. 소셜 로그인 인증 코드를 반환합니다.' 
+    }),
+    ApiParam({
+      name: 'provider',
+      description: '소셜 로그인 제공자',
+      type: String,
+      enum: ['kakao', 'google', 'apple'],
+      example: 'kakao'
+    }),
+    ApiQuery({
+      name: 'code',
+      description: '소셜 로그인 인증 코드',
+      type: String,
+      required: true
+    }),
+    apiResponses.success(Object, '소셜 로그인 인증 코드 반환 성공')
   ),
 
   /**
@@ -49,7 +73,7 @@ export const authSwagger = {
       description: '리프레시 토큰을 사용하여 액세스 토큰을 갱신합니다.' 
     }),
     ApiBody({ type: RefreshTokenDto }),
-    apiResponses.success(TokenResponseDto, '토큰 갱신 성공'),
+    apiResponses.success(TokenInfo, '토큰 갱신 성공'),
     apiResponses.unauthorized('유효하지 않은 토큰')
   ),
 

@@ -49,13 +49,18 @@ export class AuthGuard implements CanActivate {
       throw new InvalidTokenException();
     }
     
-    // 토큰 검증
     try {
-      const payload = this.jwtService.verifyToken(token);
+      // 토큰 검증
+      const payload = await this.jwtService.verifyToken(token);
       request.user = payload;
       return true;
     } catch (error) {
-      return this.handleTokenError(error);
+      // JWT 라이브러리의 TokenExpiredError는 name 속성을 가짐
+      if (error instanceof Error && error.name === 'TokenExpiredError') {
+        throw new ExpiredTokenException();
+      }
+      
+      throw new InvalidTokenException();
     }
   }
 
@@ -68,17 +73,6 @@ export class AuthGuard implements CanActivate {
     const type = parts[0];
     const token = parts[1];
     return type === 'Bearer' ? token : undefined;
-  }
-
-  private handleTokenError(error: unknown): never {
-    // JWT 라이브러리의 TokenExpiredError는 name 속성을 가짐
-    if (error instanceof Error) {
-      if (error.name === 'TokenExpiredError') {
-        throw new ExpiredTokenException();
-      }
-    }
-    
-    throw new InvalidTokenException();
   }
   
   private checkRateLimit(request: Request): void {

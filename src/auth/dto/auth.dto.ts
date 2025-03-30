@@ -1,4 +1,4 @@
-import { SocialType } from './common.dto';
+import { TokenProvider } from './common.dto';
 
 /**
  * 토큰 발급에 필요한 설정 DTO
@@ -14,6 +14,6 @@ export interface TokenConfigDto {
 export interface UserCreationInfoDto {
   username: string;
   email: string;
-  provider: SocialType;
+  provider: TokenProvider;
   providerId: string;
 } 

@@ -1,42 +1,43 @@
 import { Injectable } from '@nestjs/common';
-import { SocialProfileDto } from '../dto/common.dto';
-import { IAuthSocialProvider } from './auth.service.interface';
+import { ISocialAuthService } from './auth.service.interface';
+import axios from 'axios';
+import { AuthJwtService } from './auth.jwt.service';
+import { GoogleEmailNotFoundException } from '../common/auth.exception';
 
+// FRONT-END: 구글 로그인 버튼 클릭 시 getSocialLoginUrl API를 호출하여 받은 URL로 리다이렉트합니다.
+// DEPLOYMENT: 구글 개발자 콘솔에서 실제 서비스 도메인으로 리다이렉트 URI를 변경해야 합니다.
 @Injectable()
-export class AuthGoogleService implements IAuthSocialProvider {
-  async getProfile(accessToken: string): Promise<SocialProfileDto> {
-    try {
-      // 구글 프로필 조회 로직
-      // 실제 구현에서는 구글 API를 호출해 프로필 정보를 가져옵니다
-      // 예시 구현: 실제로는 Google API 호출
-      // const response = await fetch(
-      //   'https://www.googleapis.com/oauth2/v3/userinfo',
-      //   { headers: { Authorization: `Bearer ${accessToken}` } }
-      // );
-      // 
-      // if (!response.ok) {
-      //   throw new Error(`Google API 오류: ${response.status}`);
-      // }
-      // 
-      // const data = await response.json();
-      // return {
-      //   id: data.sub,
-      //   name: data.name,
-      //   email: data.email,
-      //   picture: data.picture,
-      // };
+export class AuthGoogleService implements ISocialAuthService {
+  constructor(private readonly jwtService: AuthJwtService) {}
 
-      // 임시 테스트용 리턴값
-      return {
-        id: 'google_user_id',
-        name: '구글 사용자',
-        email: 'google@example.com',
-        picture: 'https://example.com/google-profile.jpg',
-      };
-    } catch (error) {
-      console.error('[Google 인증 오류]', error);
-      // 실패시 null 반환, 상위 레이어에서 SocialProfileException으로 처리
-      return null;
+  async getSocialEmail(code: string): Promise<string> {
+    // 1. 구글 액세스 토큰 받기
+    // DEPLOYMENT: 실제 서비스 도메인으로 리다이렉트 URI 변경 필요
+    const tokenResponse = await axios.post('https://oauth2.googleapis.com/token', {
+      code,
+      client_id: process.env.GOOGLE_CLIENT_ID,
+      client_secret: process.env.GOOGLE_CLIENT_SECRET,
+      redirect_uri: process.env.GOOGLE_REDIRECT_URI,
+      grant_type: 'authorization_code',
+    });
+
+    const accessToken = tokenResponse.data.access_token;
+
+    // 2. 구글 사용자 정보 가져오기
+    const userResponse = await axios.get(
+      'https://www.googleapis.com/oauth2/v2/userinfo',
+      {
+        headers: { Authorization: `Bearer ${accessToken}` },
+      },
+    );
+
+    const email = userResponse.data.email;
+    
+    // 이메일이 없는 경우 처리
+    if (!email) {
+      throw new GoogleEmailNotFoundException();
     }
+
+    return email;
   }
 } 

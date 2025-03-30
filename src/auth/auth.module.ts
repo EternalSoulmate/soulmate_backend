@@ -1,6 +1,7 @@
-import { MiddlewareConsumer, Module, DynamicModule, Provider, NestModule } from '@nestjs/common';
+import { Module, DynamicModule, NestModule } from '@nestjs/common';
 import { JwtModule } from '@nestjs/jwt';
 import { ConfigModule, ConfigService } from '@nestjs/config';
+import { TypeOrmModule } from '@nestjs/typeorm';
 import { AuthController } from './auth.controller';
 import { AuthService } from './auth.service';
 import { AuthRepository } from './repository/auth.repository';
@@ -10,18 +11,9 @@ import { AuthGoogleService } from './service/auth.google.service';
 import { AuthAppleService } from './service/auth.apple.service';
 import { AuthJwtService } from './service/auth.jwt.service';
 import { AuthRedisService } from './service/auth.redis.service';
-import { IAuthSocialProvider } from './service/auth.service.interface';
-import { SocialType } from './dto/common.dto';
-import { CsrfMiddleware } from './middleware/csrf.middleware';
-
-// 소셜 로그인 프로바이더 설정
-const createSocialProvidersFactory = (): Provider => ({
-  provide: 'SOCIAL_PROVIDERS',
-  useFactory: (kakao: AuthKakaoService, google: AuthGoogleService, apple: AuthAppleService) => ({
-    kakao, google, apple
-  } as Record<SocialType, IAuthSocialProvider>),
-  inject: [AuthKakaoService, AuthGoogleService, AuthAppleService]
-});
+import { UsersModule } from '../users/users.module';
+import { User } from '../common/databases/postgre/entity/user.entity';
+//import { CsrfMiddleware } from './middleware/csrf.middleware';
 
 @Module({})
 export class AuthModule implements NestModule {
@@ -35,6 +27,8 @@ export class AuthModule implements NestModule {
     return {
       module: AuthModule,
       imports: [
+        TypeOrmModule.forFeature([User]),
+        UsersModule,
         ConfigModule.forRoot(),
         JwtModule.registerAsync({
           imports: [ConfigModule],
@@ -50,7 +44,6 @@ export class AuthModule implements NestModule {
         AuthService,
         { provide: 'IAuthRepository', useClass: AuthRepository },
         { provide: 'IJwtService', useClass: AuthJwtService },
-        createSocialProvidersFactory(),
         AuthGuard,
         AuthKakaoService,
         AuthGoogleService,
@@ -62,7 +55,7 @@ export class AuthModule implements NestModule {
     };
   }
 
-  configure(consumer: MiddlewareConsumer) {
-    consumer.apply(CsrfMiddleware).forRoutes(AuthController);
-  }
+  //configure(consumer: MiddlewareConsumer) {
+  //  consumer.apply(CsrfMiddleware).forRoutes(AuthController);
+  //}
 } 

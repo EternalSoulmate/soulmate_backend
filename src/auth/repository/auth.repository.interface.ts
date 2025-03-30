@@ -1,9 +1,5 @@
-import { AuthUserDto, SocialType } from '../dto/common.dto';
-import { UserCreationInfoDto } from '../dto/auth.dto';
-
+import { User } from '../../common/databases/postgre/entity/user.entity';
 export interface IAuthRepository {
-  findUserByProvider(provider: SocialType, providerId: string): Promise<AuthUserDto | null>;
-  createUser(userData: UserCreationInfoDto): Promise<AuthUserDto>;
+  findUserbyEmail(email: string): Promise<User>;
   saveRefreshToken(userId: string, refreshToken: string): Promise<void>;
-  findUserByRefreshToken(refreshToken: string): Promise<AuthUserDto | null>;
 } 

@@ -1,28 +1,34 @@
 import { Injectable } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
-import { TokenPayloadDto } from '../dto/common.dto';
 import { IJwtService } from './auth.service.interface';
-
+import { TokenInfo } from '../dto/login.dto';
+import { TokenProvider } from '../dto/common.dto';
 @Injectable()
 export class AuthJwtService implements IJwtService {
   constructor(private readonly jwtService: JwtService) {}
-
-  generateToken(payload: TokenPayloadDto, expiresIn = '1h'): string {
-    return this.jwtService.sign(payload, { expiresIn });
-  }
-
-  verifyToken(token: string): TokenPayloadDto {
-    return this.jwtService.verify<TokenPayloadDto>(token);
-  }
   
-  validateToken(token: string): boolean {
-    if (!token) return false;
-    
-    // JWT 검증 시 예외가 발생하면 유효하지 않은 토큰으로 간주
+  async getJwtToken(email:string, provider: TokenProvider): Promise<TokenInfo> {
+    const payload = { email };
+    const secretKey = process.env.JWT_SECRET;
+    const accessToken = this.jwtService.sign(payload, { secret: secretKey, expiresIn: '1h' });
+    const refreshToken = this.jwtService.sign(payload, { secret: secretKey, expiresIn: '7d' });
+    return {
+      accessToken,
+      refreshToken,
+      tokenProvider: provider,
+    };
+  }
+
+  async verifyToken(token: string): Promise<string> {
+    const payload = await this.jwtService.verify(token, { secret: process.env.JWT_SECRET });
+    return payload.email;
+  }
+
+  async validateToken(token: string): Promise<boolean> {
     try {
-      this.jwtService.verify(token);
+      this.jwtService.verify(token, { secret: process.env.JWT_SECRET });
       return true;
-    } catch {
+    } catch (error) {
       return false;
     }
   }

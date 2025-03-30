@@ -1,44 +1,87 @@
 import { Inject, Injectable } from '@nestjs/common';
 import { IAuthRepository } from './repository/auth.repository.interface';
-import { InvalidTokenException, SocialProfileException } from './common/auth.exception';
-import { IAuthService, IJwtService, IAuthSocialProvider } from './service/auth.service.interface';
-import { AuthUserDto, SocialProfileDto, SocialType, TokenPayloadDto } from './dto/common.dto';
-import { TokenResponseDto } from './dto/login.dto';
-import { ConfigService } from '@nestjs/config';
-import { TokenConfigDto, UserCreationInfoDto } from './dto/auth.dto';
+import { RefreshTokenEmailNotFoundException, RefreshTokenInvalidException, SocialLoginRequireCodeException, UnsupportedProviderException } from './common/auth.exception';
+import { LoginDto, TokenInfo } from './dto/login.dto';
+import { compare } from 'bcryptjs';
+import { createHash } from 'crypto';
+import { TokenProvider } from './dto/common.dto';
+import { AuthKakaoService } from './service/auth.kakao.service';
+import { AuthGoogleService } from './service/auth.google.service';
+import { AuthAppleService } from './service/auth.apple.service';
+import { AuthJwtService } from './service/auth.jwt.service';
+import { IAuthService } from './service/auth.service.interface';
 
 @Injectable()
 export class AuthService implements IAuthService {
   constructor(
     @Inject('IAuthRepository') private readonly authRepository: IAuthRepository,
-    @Inject('IJwtService') private readonly jwtService: IJwtService,
-    @Inject('SOCIAL_PROVIDERS') private readonly socialProviders: Record<SocialType, IAuthSocialProvider>,
-    private readonly configService: ConfigService
+    private readonly kakaoService: AuthKakaoService,
+    private readonly googleService: AuthGoogleService,
+    private readonly appleService: AuthAppleService,
+    private readonly jwtService: AuthJwtService
   ) {}
 
-  /**
-   * 소셜 로그인 처리
-   */
-  async login(provider: SocialType, token: string): Promise<TokenResponseDto> {
-    const socialProvider = this.findSocialProvider(provider);
-    const profile = await this.getSocialProfile(provider, socialProvider, token);
-    const user = await this.findOrCreateUser({ 
-      username: profile.name,
-      email: profile.email,
-      provider,
-      providerId: profile.id
-    });
-    
-    return this.issueTokens(user);
+  // 로그인 처리
+  async login(loginDto: LoginDto): Promise<TokenInfo> {
+    // 이메일 로그인인 경우
+    if (loginDto.provider === 'email') {
+      const user = await this.authRepository.findUserbyEmail(loginDto.email);
+      await this.validatePassword(user.password, loginDto.password);
+      const tokenInfo = await this.jwtService.getJwtToken(loginDto.email, loginDto.provider);
+      return tokenInfo;
+      // 소셜 로그인인 경우
+    } else if (loginDto.code) {
+      // 인증코드로 사용자 이메일 가져오기
+      const email = await this.getSocialEmail(loginDto.provider, loginDto.code);
+      const tokenInfo = await this.jwtService.getJwtToken(email, loginDto.provider);
+
+      return tokenInfo;
+    } else {
+      throw new SocialLoginRequireCodeException();
+    }
+  }
+  // 비밀번호 검증
+  async validatePassword(findPassword: string, loginPassword: string): Promise<void> {
+    const firstHash: string = 
+    createHash('sha256')
+    .update(loginPassword)
+    .digest('hex');
+  
+    const isMatch = await compare(Buffer.from(firstHash, 'utf8').toString(), findPassword);
+    //if (!isMatch) {
+      //throw new InvalidPasswordException();
+    //}
   }
 
-  /**
-   * 토큰 갱신
-   */
-  async refresh(refreshToken: string): Promise<TokenResponseDto> {
-    this.jwtService.verifyToken(refreshToken);
-    const user = await this.getUserByRefreshToken(refreshToken);
-    return this.issueTokens(user);
+  async getSocialEmail(provider: TokenProvider, code: string): Promise<string> {
+    // 소셜 로그인 제공자 확인
+    switch (provider) {
+      case 'kakao':
+        return this.kakaoService.getSocialEmail(code);
+      case 'google':
+        return this.googleService.getSocialEmail(code);
+      case 'apple':
+        return this.appleService.getSocialEmail(code);
+      default:
+        throw new UnsupportedProviderException();
+    }
+  }
+
+  async refresh(refreshToken: string): Promise<TokenInfo> {
+    let email: string;
+    
+    try {
+      email = await this.jwtService.verifyToken(refreshToken);
+    } catch (error) {
+      throw new RefreshTokenInvalidException();
+    }
+    
+    if (!email) {
+      throw new RefreshTokenEmailNotFoundException();
+    }
+    
+    // 새 토큰 발급
+    return await this.jwtService.getJwtToken(email, 'email');
   }
   
   /**
@@ -46,76 +89,5 @@ export class AuthService implements IAuthService {
    */
   async logout(accessToken: string, refreshToken: string): Promise<void> {
     // TODO: 레디스 구현 시 추가 예정
-  }
-  
-  /**
-   * 토큰 검증
-   */
-  validateToken(token: string): boolean {
-    return this.jwtService.validateToken(token);
-  }
-
-  /**
-   * 소셜 프로바이더 조회 (순수 함수)
-   */
-  private findSocialProvider(provider: SocialType): IAuthSocialProvider {
-    const socialProvider = this.socialProviders[provider];
-    if (!socialProvider) throw new InvalidTokenException();
-    return socialProvider;
-  }
-  
-  /**
-   * 리프레시 토큰으로 사용자 조회 (순수 함수)
-   */
-  private async getUserByRefreshToken(refreshToken: string): Promise<AuthUserDto> {
-    const user = await this.authRepository.findUserByRefreshToken(refreshToken);
-    if (!user) throw new InvalidTokenException();
-    return user;
-  }
-
-  /**
-   * 소셜 프로필 정보 조회 (순수 함수)
-   */
-  private async getSocialProfile(
-    provider: SocialType, 
-    socialProvider: IAuthSocialProvider, 
-    token: string
-  ): Promise<SocialProfileDto> {
-    const profile = await socialProvider.getProfile(token);
-    if (!profile) throw new SocialProfileException(provider);
-    return profile;
-  }
-
-  /**
-   * 사용자 조회 또는 생성 (순수 함수)
-   */
-  private async findOrCreateUser(userInfo: UserCreationInfoDto): Promise<AuthUserDto> {
-    let user = await this.authRepository.findUserByProvider(
-      userInfo.provider, 
-      userInfo.providerId
-    );
-    
-    if (!user) {
-      user = await this.authRepository.createUser(userInfo);
-    }
-    
-    return user;
-  }
-
-  /**
-   * 토큰 발급 (순수 함수)
-   */
-  private async issueTokens(user: AuthUserDto): Promise<TokenResponseDto> {
-    const payload: TokenPayloadDto = { sub: user.id, username: user.username };
-    const config: TokenConfigDto = {
-      accessExpiry: this.configService.get<string>('JWT_ACCESS_EXPIRY', '1h'),
-      refreshExpiry: this.configService.get<string>('JWT_REFRESH_EXPIRY', '7d')
-    };
-    
-    const accessToken = this.jwtService.generateToken(payload, config.accessExpiry);
-    const refreshToken = this.jwtService.generateToken(payload, config.refreshExpiry);
-
-    await this.authRepository.saveRefreshToken(user.id, refreshToken);
-    return { accessToken, refreshToken };
   }
 }

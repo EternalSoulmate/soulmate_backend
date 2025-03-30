@@ -33,6 +33,62 @@ export class SocialProfileException extends AuthException {
   }
 }
 
+// 소셜 로그인 관련 예외
+export class SocialLoginRequireCodeException extends AuthException {
+  constructor() {
+    super('소셜 로그인에는 인증 코드가 필요합니다.', HttpStatus.BAD_REQUEST);
+  }
+}
+
+export class UnsupportedProviderException extends AuthException {
+  constructor() {
+    super('지원하지 않는 소셜 로그인 제공자입니다.', HttpStatus.BAD_REQUEST);
+  }
+}
+
+export class KakaoLoginException extends SocialProfileException {
+  constructor(message?: string) {
+    super(`카카오 로그인 처리 중 오류가 발생했습니다${message ? ': ' + message : '.'}`);
+  }
+}
+
+export class GoogleLoginException extends SocialProfileException {
+  constructor(message?: string) {
+    super(`구글 로그인 처리 중 오류가 발생했습니다${message ? ': ' + message : '.'}`);
+  }
+}
+
+export class AppleLoginException extends SocialProfileException {
+  constructor(message?: string) {
+    super(`애플 로그인 처리 중 오류가 발생했습니다${message ? ': ' + message : '.'}`);
+  }
+}
+
+export class GoogleEmailNotFoundException extends GoogleLoginException {
+  constructor() {
+    super('구글 계정에서 이메일을 가져올 수 없습니다.');
+  }
+}
+
+export class AppleTokenEmailNotFoundException extends AppleLoginException {
+  constructor() {
+    super('애플 ID 토큰에서 이메일을 추출할 수 없습니다.');
+  }
+}
+
+// 토큰 관련 예외
+export class RefreshTokenEmailNotFoundException extends InvalidTokenException {
+  constructor() {
+    super();
+  }
+}
+
+export class RefreshTokenInvalidException extends InvalidTokenException {
+  constructor() {
+    super();
+  }
+}
+
 // 이메일 서비스 관련 예외
 export class EmailServiceException extends HttpException {
   constructor(message: string) {
@@ -58,5 +114,11 @@ export class EmailConnectionException extends EmailServiceException {
 export class InvalidEmailParamsException extends EmailServiceException {
   constructor(message = '이메일 파라미터가 유효하지 않습니다.') {
     super(message);
+  }
+}
+
+export class InvalidPasswordException extends AuthException {
+  constructor() {
+    super('비밀번호가 유효하지 않습니다.', HttpStatus.UNAUTHORIZED);
   }
 }
