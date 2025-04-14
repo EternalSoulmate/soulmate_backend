@@ -1,17 +1,10 @@
-import { Module } from '@nestjs/common';
-import { EmailService } from './email.service';
+import { Module } from "@nestjs/common";
+import { ConfigModule } from "@nestjs/config";
+import { EmailService } from "./email.service";
 
 @Module({
-  providers: [
-    {
-      provide: EmailService,
-      useFactory: () => {
-        const emailService = new EmailService();
-        // 자동 연결은 하지 않음 - 필요시 수동으로 connect() 호출
-        return emailService;
-      },
-    },
-  ],
+  imports: [ConfigModule],
+  providers: [EmailService],
   exports: [EmailService],
 })
-export class EmailModule {} 
+export class EmailModule {}

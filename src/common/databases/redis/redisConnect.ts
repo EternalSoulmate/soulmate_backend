@@ -1,24 +1,32 @@
-import Redis, { RedisOptions } from 'ioredis';
-import { DatabaseConnection } from '../database.interface';
+import { Injectable, OnModuleDestroy, OnModuleInit } from "@nestjs/common";
+import Redis, { RedisOptions } from "ioredis";
 
 type RedisConfig = RedisOptions & {
   keyPrefix: string;
 };
 
-export class RedisConnection implements DatabaseConnection<Redis> {
+@Injectable()
+export class RedisConnection implements OnModuleInit, OnModuleDestroy {
   private connection: Redis;
-  private readonly config: RedisConfig;
+  private config: RedisConfig;
 
-  constructor() {
+  constructor() {}
+
+  async onModuleInit(): Promise<void> {
+    await this.connect();
+  }
+
+  async onModuleDestroy(): Promise<void> {
+    await this.disconnect();
+  }
+
+  async connect(): Promise<void> {
     this.config = {
       host: process.env.REDIS_HOST,
       port: Number(process.env.REDIS_PORT),
       password: process.env.REDIS_PASSWORD,
       keyPrefix: process.env.REDIS_PREFIX,
     };
-  }
-
-  async connect(): Promise<void> {
     this.connection = new Redis(this.config);
     await this.connection.ping();
   }
@@ -29,9 +37,5 @@ export class RedisConnection implements DatabaseConnection<Redis> {
 
   getConnection(): Redis {
     return this.connection;
-  }
-
-  getRedisConfig(): RedisConfig {
-    return this.config;
   }
 }

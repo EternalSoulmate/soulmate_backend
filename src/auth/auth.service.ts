@@ -29,7 +29,7 @@ export class AuthService implements IAuthService {
       await this.validatePassword(user.password, loginDto.password);
       const tokenInfo = await this.jwtService.getJwtToken(loginDto.email, loginDto.provider);
       return tokenInfo;
-      // 소셜 로그인인 경우
+      // 소셜 로그인인 경우4
     } else if (loginDto.code) {
       // 인증코드로 사용자 이메일 가져오기
       const email = await this.getSocialEmail(loginDto.provider, loginDto.code);

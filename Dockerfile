@@ -1,5 +1,5 @@
 # 개발용 (Base) 이미지
-FROM --platform=linux/amd64 node:20-alpine AS development
+FROM --platform=linux/arm64 node:20-alpine AS development
 
 WORKDIR /usr/src/app
 
