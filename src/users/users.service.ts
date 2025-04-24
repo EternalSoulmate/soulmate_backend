@@ -5,8 +5,15 @@ import {
 } from "@nestjs/common";
 import { User } from "../common/databases/postgre/entity/user.entity";
 import { UsersRepository } from "./users.repository";
-import { CreateUserResDto, CreateUserReqDto } from "./dto/createUser";
-import { UserAlreadyExistsException } from "./users.exception";
+import {
+  CreateUserResDto,
+  CreateUserReqDto,
+  CreatingUserDto,
+} from "./dto/createUser";
+import {
+  NotGetProviderException,
+  UserAlreadyExistsException,
+} from "./users.exception";
 import * as crypto from "crypto";
 import * as bcrypt from "bcryptjs";
 import { EmailService } from "../common/email/email.service";
@@ -20,13 +27,15 @@ import { DeleteUserResDto } from "./dto/deleteUser";
 import { RestoreUserResDto } from "./dto/restoreUser";
 import { RestoreUserReqDto } from "./dto/restoreUser";
 import { TransactionManager } from "../common/databases/postgre/transaction.manager";
-
+import { Provider } from "../common/databases/postgre/entity/socialAuth.entity";
+import { S3Connection } from "../common/databases/s3/s3Connect";
 @Injectable()
 export class UsersService {
   constructor(
     private readonly usersRepository: UsersRepository,
     private readonly emailService: EmailService,
-    private readonly transactionManager: TransactionManager
+    private readonly transactionManager: TransactionManager,
+    private readonly s3Connection: S3Connection
   ) {}
 
   async findUserById(id: string): Promise<User | null> {
@@ -34,23 +43,52 @@ export class UsersService {
     return user;
   }
 
-  async createUser(userDto: CreateUserReqDto): Promise<CreateUserResDto> {
+  async createUser(
+    userDto: CreateUserReqDto,
+    userImage: Express.Multer.File,
+    local?: {
+      password: string;
+    },
+    social?: {
+      provider: Provider;
+      socialId: string;
+    }
+  ): Promise<CreateUserResDto> {
+    if (!local && !social) {
+      throw new NotGetProviderException();
+    }
+
     const findUser = await this.usersRepository.findUserByEmail(userDto.email);
     if (findUser) {
       throw new UserAlreadyExistsException(); // 여기에서 예외를 던집니다.
     }
 
-    const hashedPassword = await this.hashPassword(userDto.password);
-
-    const userEntity: CreateUserReqDto = {
-      email: userDto.email,
-      name: userDto.name,
-      profileImage: userDto.profileImage,
-      password: hashedPassword,
-      isVerified: false,
-    };
-
-    const createdUser = await this.usersRepository.createUser(userEntity);
+    const createdUser = await this.transactionManager.runInTransaction(
+      async (entityManager) => {
+        const userImageUrl = await this.s3Connection.saveUserImage(userImage);
+        const userEntity: CreatingUserDto = {
+          email: userDto.email,
+          name: userDto.name,
+          isVerified: false,
+          profileImage: userImageUrl,
+        };
+        const createdUser = await this.usersRepository.createUser(userEntity);
+        if (local) {
+          const hashedPassword = await this.hashPassword(local.password);
+          await this.usersRepository.createLocalAuth(
+            createdUser.id,
+            hashedPassword
+          );
+        } else {
+          await this.usersRepository.createSocialAuth(
+            createdUser.id,
+            social.provider,
+            social.socialId
+          );
+        }
+        return createdUser;
+      }
+    );
 
     await this.sendEmailVerificationCode(createdUser.email);
 
@@ -169,7 +207,7 @@ export class UsersService {
 
     const isPasswordCorrect = await bcrypt.compare(
       crypto.createHash("sha256").update(restoreUser.password).digest("hex"),
-      user.password
+      user.localAccount.password
     );
 
     if (!isPasswordCorrect) {

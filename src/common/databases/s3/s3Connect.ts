@@ -1,5 +1,5 @@
-import { S3Client, S3ClientConfig } from '@aws-sdk/client-s3';
-import { DatabaseConnection } from '../database.interface';
+import { PutObjectCommand, S3Client, S3ClientConfig } from "@aws-sdk/client-s3";
+import { DatabaseConnection } from "../database.interface";
 
 type S3Config = S3ClientConfig;
 
@@ -32,5 +32,23 @@ export class S3Connection implements DatabaseConnection<S3Client> {
 
   getS3Config(): S3Config {
     return this.config;
+  }
+
+  async saveUserImage(userImage: Express.Multer.File): Promise<string> {
+    const key = `users/${Date.now()}-${userImage.originalname}`;
+
+    await this.connection.send(
+      new PutObjectCommand({
+        Bucket: "image",
+        Key: key,
+        Body: userImage.buffer,
+        ContentType: userImage.mimetype,
+      })
+    );
+
+    // 직접 S3 URL 생성
+    const imageUrl = `https://${process.env.AWS_BUCKET}.s3.${process.env.AWS_REGION}.amazonaws.com/${key}`;
+
+    return imageUrl;
   }
 }

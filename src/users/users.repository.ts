@@ -2,16 +2,26 @@ import { Injectable } from "@nestjs/common";
 import { InjectRepository } from "@nestjs/typeorm";
 import { User } from "../common/databases/postgre/entity/user.entity";
 import { Repository } from "typeorm";
-import { CreateUserReqDto } from "./dto/createUser";
+import { CreatingUserDto } from "./dto/createUser";
 import { RedisConnection } from "../common/databases/redis/redisConnect";
-
+import { LocalAuth } from "../common/databases/postgre/entity/localAuth.entity";
+import {
+  SocialAuth,
+  Provider,
+} from "../common/databases/postgre/entity/socialAuth.entity";
+import { S3Connection } from "../common/databases/s3/s3Connect";
 @Injectable()
 export class UsersRepository {
   constructor(
     // 단순 유저 정보 접근, 저장, 조회 -> Repository함수 사용
     @InjectRepository(User)
     private userRepository: Repository<User>,
-    private readonly redisConnection: RedisConnection
+    @InjectRepository(LocalAuth)
+    private localAuthRepository: Repository<LocalAuth>,
+    @InjectRepository(SocialAuth)
+    private socialAuthRepository: Repository<SocialAuth>,
+    private readonly redisConnection: RedisConnection,
+    private readonly s3Connection: S3Connection
   ) {}
 
   // 유저id로 유저 조회
@@ -27,9 +37,30 @@ export class UsersRepository {
   }
 
   // 유저 생성
-  async createUser(user: CreateUserReqDto): Promise<User> {
+  async createUser(user: CreatingUserDto): Promise<User> {
     const createdUser = this.userRepository.create(user);
     return this.userRepository.save(createdUser);
+  }
+
+  async createLocalAuth(userId: string, password: string): Promise<void> {
+    const localAuth = this.localAuthRepository.create({
+      userId,
+      password,
+    });
+    await this.localAuthRepository.save(localAuth);
+  }
+
+  async createSocialAuth(
+    userId: string,
+    provider: Provider,
+    socialId: string
+  ): Promise<void> {
+    const socialAuth = this.socialAuthRepository.create({
+      userId,
+      provider,
+      socialId,
+    });
+    await this.socialAuthRepository.save(socialAuth);
   }
 
   async updateUserIsVerified(

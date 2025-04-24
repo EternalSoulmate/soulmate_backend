@@ -4,28 +4,19 @@ import {
   IsNotEmpty,
   MinLength,
   MaxLength,
-  Matches,
-  IsUrl,
   IsBoolean,
+  IsEnum,
+  Matches,
 } from "class-validator";
-import { Transform } from "class-transformer";
 import { BaseResDto } from "../../common/dto/baseRes.dto";
 import { ApiProperty } from "@nestjs/swagger";
+import { Provider } from "src/common/databases/postgre/entity/socialAuth.entity";
 
 export class CreateUserReqDto {
   @IsEmail()
   @MaxLength(100)
   @IsNotEmpty({ message: "이메일은 필수입니다." })
   email: string;
-
-  @IsString()
-  @MinLength(8, { message: "비밀번호는 최소 8자 이상이어야 합니다." })
-  @MaxLength(15, { message: "비밀번호는 최대 15자까지 가능합니다." })
-  @Matches(/^(?=.*[A-Za-z])(?=.*\d)(?=.*[!@#$%^&*()_+[\]{};':"\\|,.<>/?]).*$/, {
-    message: "비밀번호는 영문, 숫자, 특수문자를 포함해야 합니다.",
-  })
-  @IsNotEmpty({ message: "비밀번호는 필수입니다." })
-  password: string;
 
   @IsString()
   @MinLength(2, { message: "이름은 최소 2자 이상이어야 합니다." })
@@ -36,23 +27,33 @@ export class CreateUserReqDto {
   @IsNotEmpty({ message: "이름은 필수입니다." })
   name: string;
 
-  // 이미지 초기 등록 없이 회원가입 가능 -> undefined, null, '' 일 경우 기본 이미지 넣기
-  @IsString()
-  @IsUrl({}, { message: "올바른 이미지 주소여야 합니다." })
-  @MaxLength(50, { message: "이미지 주소는 50자 이하만 허용됩니다." })
-  @Transform(({ value }) => {
-    if (value === null || value === undefined || value === "") {
-      return "https://defaultImage.png";
-    }
-    return value;
-  })
-  profileImage: string;
-
   // 이메일 인증 후 true로 변경
   @IsBoolean()
   isVerified: boolean = false;
 }
 
+export class CreateSocialUserReqDto extends CreateUserReqDto {
+  @IsString()
+  @IsNotEmpty({ message: "소셜 아이디는 필수입니다." })
+  @MaxLength(30, { message: "소셜 아이디는 30자 이하만 허용됩니다." })
+  socialId: string;
+
+  @IsString()
+  @IsNotEmpty({ message: "소셜 프로바이더는 필수입니다." })
+  @IsEnum(Provider, { message: "소셜 프로바이더는 올바른 값이어야 합니다." })
+  provider: Provider;
+}
+
+export class CreateLocalUserReqDto extends CreateUserReqDto {
+  @IsString()
+  @MinLength(8, { message: "비밀번호는 최소 8자 이상이어야 합니다." })
+  @MaxLength(15, { message: "비밀번호는 최대 15자까지 가능합니다." })
+  @Matches(/^(?=.*[A-Za-z])(?=.*\d)(?=.*[!@#$%^&*()_+[\]{};':"\\|,.<>/?]).*$/, {
+    message: "비밀번호는 영문, 숫자, 특수문자를 포함해야 합니다.",
+  })
+  @IsNotEmpty({ message: "비밀번호는 필수입니다." })
+  password: string;
+}
 export class CreatedUserDto {
   @ApiProperty({ example: "user@example.com" })
   email: string;
@@ -75,5 +76,19 @@ export class CreateUserResDto extends BaseResDto<CreatedUserDto> {
       profileImage: "https://defaultImage.png",
     },
   })
-  data: CreatedUserDto | null;
+  data: CreatedUserDto;
+}
+
+export class CreatingUserDto {
+  @ApiProperty({ example: "user@example.com" })
+  email: string;
+
+  @ApiProperty({ example: "홍길동" })
+  name: string;
+
+  @ApiProperty({ example: "https://defaultImage.png" })
+  profileImage: string;
+
+  @ApiProperty({ example: false })
+  isVerified: boolean;
 }

@@ -1,18 +1,18 @@
+version: "3.9"
+
 services:
   app:
     container_name: soulmate
     build:
       context: .
       dockerfile: Dockerfile
-      # 개발 환경에서는 development 스테이지를 명시적으로 지정
       target: development
       args:
         - NODE_ENV=${NODE_ENV:-development}
     ports:
       - "3000:3000"
-      - "9230:9230" # 디버깅용 포트
+      - "9230:9230" # 디버깅용
     restart: always
-    # command: npm run start:dev
     command: npm run start:debug
     env_file:
       - ${ENV_FILE:-.env}
@@ -27,19 +27,14 @@ services:
       REDIS_PORT: ${REDIS_PORT:-6379}
       REDIS_PASSWORD: ${REDIS_PASSWORD:-redis_password}
       REDIS_PREFIX: ${REDIS_PREFIX:-"soulmate:"}
-      AWS_REGION: ${AWS_REGION:-us-east-1}
-      AWS_ACCESS_KEY_ID: ${AWS_ACCESS_KEY_ID:-test}
-      AWS_SECRET_ACCESS_KEY: ${AWS_SECRET_ACCESS_KEY:-test}
-      AWS_ENDPOINT: ${AWS_ENDPOINT:-http://localstack:4566}
     volumes:
-      # 프로젝트 전체를 마운트하고, node_modules는 제외
       - .:/usr/src/app
-      - /usr/src/app/node_modules
       - ${LOG_PATH:-./logs}:/usr/src/app/logs
     networks:
       - soulmate_network
     depends_on:
       - postgres
+      - redis
 
   postgres:
     container_name: soulmate_db
@@ -67,23 +62,6 @@ services:
     networks:
       - soulmate_network
 
-  localstack:
-    container_name: soulmate_s3
-    image: localstack/localstack:2.3
-    ports:
-      - "${LOCALSTACK_PORT:-4566}:4566"
-    environment:
-      - SERVICES=s3
-      - DEFAULT_REGION=${AWS_REGION:-us-east-1}
-      - AWS_ACCESS_KEY_ID=${AWS_ACCESS_KEY_ID:-test}
-      - AWS_SECRET_ACCESS_KEY=${AWS_SECRET_ACCESS_KEY:-test}
-      - DOCKER_HOST=unix:///var/run/docker.sock
-    volumes:
-      - localstack_data:/var/lib/localstack
-      - /var/run/docker.sock:/var/run/docker.sock
-    networks:
-      - soulmate_network
-
 networks:
   soulmate_network:
     driver: bridge
@@ -91,4 +69,3 @@ networks:
 volumes:
   postgres_data:
   redis_data:
-  localstack_data:
