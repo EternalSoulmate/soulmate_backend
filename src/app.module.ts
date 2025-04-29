@@ -8,7 +8,7 @@ import { AppService } from "./app.service";
 import { UsersModule } from "./users/users.module";
 import { EmailModule } from "./common/email/email.module";
 import emailConfig from "./common/email/email.config";
-
+import { BullMQModule } from "./bullmq/bullmq.module";
 @Module({
   imports: [
     ConfigModule.forRoot({
@@ -19,6 +19,7 @@ import emailConfig from "./common/email/email.config";
     AuthModule,
     UsersModule,
     EmailModule,
+    BullMQModule,
   ],
   controllers: [AppController],
   providers: [AppService],
