@@ -1,13 +1,22 @@
-import { BaseEntity, Column, Entity, PrimaryGeneratedColumn } from "typeorm";
+import {
+  BaseEntity,
+  Column,
+  Entity,
+  JoinColumn,
+  OneToOne,
+  PrimaryGeneratedColumn,
+} from "typeorm";
+import { User } from "./user.entity";
 
-@Entity("local_auth")
+@Entity("localAuth")
 export class LocalAuth extends BaseEntity {
   @PrimaryGeneratedColumn()
   id: number;
 
-  @Column({ type: "varchar" })
-  userId: string;
-
-  @Column({ type: "varchar" })
+  @Column()
   password: string;
+
+  @OneToOne(() => User)
+  @JoinColumn()
+  user: User;
 }

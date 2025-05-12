@@ -42,6 +42,7 @@ export class AuthService implements IAuthService {
 
     const tokenInfo = await this.jwtService.getJwtToken(
       email,
+      user.id,
       loginDto.provider
     );
 
@@ -89,7 +90,8 @@ export class AuthService implements IAuthService {
     let email: string;
 
     try {
-      email = await this.jwtService.verifyToken(refreshToken);
+      const payload = await this.jwtService.verifyToken(refreshToken);
+      email = payload.email;
     } catch (error) {
       throw new RefreshTokenInvalidException();
     }
@@ -98,8 +100,10 @@ export class AuthService implements IAuthService {
       throw new RefreshTokenEmailNotFoundException();
     }
 
+    const user = await this.authRepository.findUserbyEmail(email);
+
     // 새 토큰 발급
-    return await this.jwtService.getJwtToken(email, "email");
+    return await this.jwtService.getJwtToken(email, user.id, "email");
   }
 
   /**

@@ -32,8 +32,6 @@ import { FileInterceptor } from "@nestjs/platform-express";
 export class UsersController {
   constructor(private readonly usersService: UsersService) {}
 
-  @UseGuards(AuthGuard)
-  @Get()
   async findOne(@GetUser("id") userId: string): Promise<User> {
     return this.usersService.findUserById(userId);
   }

@@ -21,7 +21,7 @@ export class DiariesService {
     return diaries;
   }
 
-  async getDiaryByUserId(userId: string) {
+  async getDiaryByUserId(userId: string): Promise<Diary[]> {
     const diary = await this.diariesRepository.findDiaryByUserId(userId);
 
     if (!diary) {
@@ -30,10 +30,16 @@ export class DiariesService {
 
     return diary;
   }
-  
-  async getDiaryByDate(userId: string, getDiaryByDate: GetDiaryByDateRequestDto): Promise<Diary[]> { 
+
+  async getDiaryByDate(
+    userId: string,
+    getDiaryByDate: GetDiaryByDateRequestDto
+  ): Promise<Diary[]> {
     const dateDto = await stringStartEndDateValidation(getDiaryByDate);
-    const diaries = await this.diariesRepository.findDiariesByDate(userId, dateDto);
+    const diaries = await this.diariesRepository.findDiariesByDate(
+      userId,
+      dateDto
+    );
 
     if (!diaries) {
       throw DiariesException.DiaryNotFound();
@@ -54,15 +60,19 @@ export class DiariesService {
   //  const diaries = await this.diariesRepository.findDiariesByDateYear();
   //}
 
-  async createDiary(createDiaryDto: CreateDiaryDto) {
-    const findTodaysDiary = await this.diariesRepository.findTodaysDiary();
-    
+  async createDiary(userId: string, createDiaryDto: CreateDiaryDto) {
+    const findTodaysDiary = await this.diariesRepository.findTodaysDiary(
+      userId
+    );
+
     if (findTodaysDiary) {
       throw DiariesException.DiaryAlreadyExistsSameDate();
     }
 
-    const diary = await this.diariesRepository.createDiary(createDiaryDto);
-
+    const diary = await this.diariesRepository.createDiary(
+      userId,
+      createDiaryDto
+    );
 
     if (!diary) {
       throw DiariesException.DiaryNotCreated();
@@ -70,22 +80,27 @@ export class DiariesService {
 
     return diary;
   }
-  
-  async updateDiary(id: number, updateDiaryDto: UpdateDiaryDto): Promise<UpdateResult> {
+
+  async updateDiary(
+    id: number,
+    updateDiaryDto: UpdateDiaryDto
+  ): Promise<UpdateResult> {
     const diary = await this.diariesRepository.findDiaryById(id);
 
     if (!diary) {
       throw DiariesException.DiaryNotFound();
     }
+    console.log(updateDiaryDto);
+    const updatedDiary = await this.diariesRepository.updateDiary(
+      id,
+      updateDiaryDto
+    );
 
-    const updatedDiary = await this.diariesRepository.updateDiary(id, updateDiaryDto);
-
-    if (!updatedDiary) {
+    if (!updatedDiary.affected) {
       throw DiariesException.DiaryNotUpdated();
     }
 
     return updatedDiary;
-    
   }
 
   async deleteDiary(id: number): Promise<void> {
@@ -100,6 +115,5 @@ export class DiariesService {
     if (!deletedDiary) {
       throw DiariesException.DiaryNotDeleted();
     }
-
   }
 }

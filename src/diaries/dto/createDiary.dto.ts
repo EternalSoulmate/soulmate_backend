@@ -1,4 +1,4 @@
-import { IsBoolean, IsNotEmpty, IsNumber, IsOptional, IsString } from "class-validator";
+import { IsBoolean, IsNotEmpty, IsOptional, IsString, IsNumber } from "class-validator";
 
 export class CreateDiaryDto {
   @IsString()
@@ -8,10 +8,6 @@ export class CreateDiaryDto {
   @IsString()
   @IsNotEmpty()
   content: string;
-
-  @IsNumber()
-  @IsNotEmpty()
-  emotionId: number;
 
   @IsBoolean()
   @IsNotEmpty()
@@ -29,16 +25,19 @@ export class CreateDiaryDto {
   @IsString()
   @IsOptional()
   singURL?: string;
+
+  @IsNumber()
+  @IsOptional()
+  emotionId?: number;
 }
 
 export class CreateDiaryResponseDto {
   id: string;
-  title: string;
+  summary: string;
   content: string;
   image: string;
   singURL: string;
   isScrap: boolean;
   isPublic: boolean;
-  emotionId: number;
 }
 

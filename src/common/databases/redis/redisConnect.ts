@@ -4,7 +4,6 @@ import Redis, { RedisOptions } from "ioredis";
 type RedisConfig = RedisOptions & {
   keyPrefix: string;
 };
-
 @Injectable()
 export class RedisConnection implements OnModuleInit, OnModuleDestroy {
   private connection: Redis;
