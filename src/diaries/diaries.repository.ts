@@ -80,7 +80,6 @@ export class DiariesRepository {
     id: number,
     updateDiaryDto: UpdateDiaryDto
   ): Promise<UpdateResult> {
-    console.log(updateDiaryDto);
     const diary = this.diariesRepository.update(id, {
       ...updateDiaryDto,
       emotion: { id: updateDiaryDto.emotionId },

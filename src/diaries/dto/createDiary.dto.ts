@@ -1,4 +1,10 @@
-import { IsBoolean, IsNotEmpty, IsOptional, IsString, IsNumber } from "class-validator";
+import {
+  IsBoolean,
+  IsNotEmpty,
+  IsOptional,
+  IsString,
+  IsNumber,
+} from "class-validator";
 
 export class CreateDiaryDto {
   @IsString()
@@ -9,6 +15,10 @@ export class CreateDiaryDto {
   @IsNotEmpty()
   content: string;
 
+  @IsNumber()
+  @IsNotEmpty()
+  emotionId: number;
+
   @IsBoolean()
   @IsNotEmpty()
   isScrap: boolean;
@@ -17,7 +27,7 @@ export class CreateDiaryDto {
   @IsOptional()
   // 사용하지 않으니까 일단은 optional로 true값 받게 설정
   isPublic: boolean = true;
-  
+
   @IsString()
   @IsOptional()
   image?: string;
@@ -25,10 +35,6 @@ export class CreateDiaryDto {
   @IsString()
   @IsOptional()
   singURL?: string;
-
-  @IsNumber()
-  @IsOptional()
-  emotionId?: number;
 }
 
 export class CreateDiaryResponseDto {
@@ -40,4 +46,3 @@ export class CreateDiaryResponseDto {
   isScrap: boolean;
   isPublic: boolean;
 }
-

@@ -64,7 +64,6 @@ export class DiariesService {
     const findTodaysDiary = await this.diariesRepository.findTodaysDiary(
       userId
     );
-
     if (findTodaysDiary) {
       throw DiariesException.DiaryAlreadyExistsSameDate();
     }
