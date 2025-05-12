@@ -16,7 +16,7 @@ import { User } from '../common/databases/postgre/entity/user.entity';
 //import { CsrfMiddleware } from './middleware/csrf.middleware';
 
 @Module({})
-export class AuthModule implements NestModule {
+export class AuthModule {
   /**
    * 인증 모듈을 애플리케이션에서 사용하기 위한 설정을 반환합니다.
    * 소셜 로그인(카카오, 구글, 애플), JWT 인증, 보안 미들웨어 등을 포함한
