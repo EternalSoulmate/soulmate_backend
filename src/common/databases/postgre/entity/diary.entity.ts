@@ -1,7 +1,7 @@
 import { Column, Entity, ManyToOne, PrimaryGeneratedColumn } from "typeorm";
 import { BaseEntity } from "./base.entity";
 import { User } from "./user.entity";
-
+import { Emotion } from "./emotion.entity";
 @Entity()
 export class Diary extends BaseEntity {
   @PrimaryGeneratedColumn()
@@ -31,5 +31,8 @@ export class Diary extends BaseEntity {
   // userId 컬럼과 연결
   @ManyToOne(() => User)
   user: User;
+
+  @ManyToOne(() => Emotion)
+  emotion: Emotion;
 
 }

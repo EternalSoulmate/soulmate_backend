@@ -1,7 +1,5 @@
 import { Injectable } from "@nestjs/common";
-import { InjectRepository } from "@nestjs/typeorm";
 import { User } from "../common/databases/postgre/entity/user.entity";
-import { Repository } from "typeorm";
 import { CreatingUserDto } from "./dto/createUser";
 import { RedisConnection } from "../common/databases/redis/redisConnect";
 import { LocalAuth } from "../common/databases/postgre/entity/localAuth.entity";
@@ -10,6 +8,8 @@ import {
   Provider,
 } from "../common/databases/postgre/entity/socialAuth.entity";
 import { S3Connection } from "../common/databases/s3/s3Connect";
+import { InjectRepository } from "@nestjs/typeorm";
+import { Repository } from "typeorm";
 @Injectable()
 export class UsersRepository {
   constructor(
@@ -29,7 +29,6 @@ export class UsersRepository {
     const user = await this.userRepository.findOne({ where: { id } });
     return user;
   }
-
   // 유저 이메일로 유저 조회
   async findUserByEmail(email: string): Promise<User> {
     const user = await this.userRepository.findOne({ where: { email } });
@@ -44,19 +43,18 @@ export class UsersRepository {
 
   async createLocalAuth(userId: string, password: string): Promise<void> {
     const localAuth = this.localAuthRepository.create({
-      userId,
+      user: { id: userId },
       password,
     });
     await this.localAuthRepository.save(localAuth);
   }
-
   async createSocialAuth(
     userId: string,
     provider: Provider,
     socialId: string
   ): Promise<void> {
     const socialAuth = this.socialAuthRepository.create({
-      userId,
+      user: { id: userId },
       provider,
       socialId,
     });
@@ -86,14 +84,12 @@ export class UsersRepository {
   async setEmailVerificationCode(key: string, code: string): Promise<void> {
     const redis = this.redisConnection.getConnection();
     const result = await redis.set(key, code, "EX", 300);
-    console.log(result);
   }
 
   async getEmailVerificationCode(key: string): Promise<string> {
     const redis = this.redisConnection.getConnection();
     return await redis.get(key);
   }
-
   async deleteEmailVerificationCode(key: string): Promise<void> {
     const redis = this.redisConnection.getConnection();
     await redis.del(key);

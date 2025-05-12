@@ -65,7 +65,8 @@ export class UsersService {
 
     const createdUser = await this.transactionManager.runInTransaction(
       async (entityManager) => {
-        const userImageUrl = await this.s3Connection.saveUserImage(userImage);
+        //const userImageUrl = await this.s3Connection.saveUserImage(userImage);
+        const userImageUrl = "https://defaultImage.png";
         const userEntity: CreatingUserDto = {
           email: userDto.email,
           name: userDto.name,
@@ -97,7 +98,6 @@ export class UsersService {
       data: {
         email: createdUser.email,
         name: createdUser.name,
-        profileImage: createdUser.profileImage,
       },
     };
   }

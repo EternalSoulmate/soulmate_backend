@@ -1,15 +1,42 @@
-export class UpdateDiaryDto {// ?이걸로 받아도 되나???
-  title?: string;
+import { IsBoolean, IsNumber } from "class-validator";
+
+import { IsOptional } from "class-validator";
+
+import { IsString } from "class-validator";
+
+export class UpdateDiaryDto {
+  @IsString()
+  @IsOptional()
+  summary?: string;
+
+  @IsString()
+  @IsOptional()
   content?: string;
+
+  @IsString()
+  @IsOptional()
   image?: string;
+  @IsString()
+  @IsOptional()
   singURL?: string;
+
+  @IsBoolean()
+  @IsOptional()
   isScrap?: boolean;
+
+  @IsBoolean()
+  @IsOptional()
   isPublic?: boolean;
+
+  @IsNumber()
+  @IsOptional()
+  emotionId?: number;
 }
 
 export class UpdateDiaryResponseDto {
   id: number;
-  title: string;
+  summary: string;
   content: string;
   image: string;
+  emotionId: number;
 }

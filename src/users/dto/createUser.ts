@@ -60,9 +60,6 @@ export class CreatedUserDto {
 
   @ApiProperty({ example: "홍길동" })
   name: string;
-
-  @ApiProperty({ example: "https://defaultImage.png" })
-  profileImage: string;
 }
 
 export class CreateUserResDto extends BaseResDto<CreatedUserDto> {

@@ -1,4 +1,4 @@
-import { forwardRef, Module, NestModule } from "@nestjs/common";
+import { Module } from "@nestjs/common";
 import { JwtModule } from "@nestjs/jwt";
 import { ConfigModule, ConfigService } from "@nestjs/config";
 import { TypeOrmModule } from "@nestjs/typeorm";
@@ -11,13 +11,11 @@ import { AuthGoogleService } from "./service/auth.google.service";
 import { AuthAppleService } from "./service/auth.apple.service";
 import { AuthJwtService } from "./service/auth.jwt.service";
 import { AuthRedisService } from "./service/auth.redis.service";
-import { UsersModule } from "../users/users.module";
 import { User } from "../common/databases/postgre/entity/user.entity";
 
 @Module({
   imports: [
     TypeOrmModule.forFeature([User]),
-    forwardRef(() => UsersModule),
     ConfigModule.forRoot(),
     JwtModule.registerAsync({
       imports: [ConfigModule],
@@ -36,13 +34,16 @@ import { User } from "../common/databases/postgre/entity/user.entity";
     { provide: "IAuthRepository", useClass: AuthRepository },
     { provide: "IJwtService", useClass: AuthJwtService },
     AuthGuard,
-    AuthJwtService,
     AuthKakaoService,
     AuthGoogleService,
     AuthAppleService,
+    AuthJwtService,
     AuthRedisService,
   ],
-  exports: [AuthService, AuthGuard, "IJwtService", AuthJwtService],
+  exports: [
+    AuthService,
+    AuthGuard,
+    { provide: "IJwtService", useClass: AuthJwtService },
+  ],
 })
 export class AuthModule {}
-

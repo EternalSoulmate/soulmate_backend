@@ -1,22 +1,31 @@
-import { BaseEntity, Column, Entity, PrimaryGeneratedColumn } from "typeorm";
-
-@Entity("social_auth")
-export class SocialAuth extends BaseEntity {
-  @PrimaryGeneratedColumn()
-  id: number;
-
-  @Column({ type: "uuid" })
-  userId: string;
-
-  @Column({ type: "varchar" })
-  socialId: string;
-
-  @Column({ type: "varchar" }) // 유동적인 social 로그인 추가를 위해서 varchar로 설정
-  provider: Provider;
-}
+import {
+  BaseEntity,
+  Column,
+  Entity,
+  JoinColumn,
+  OneToOne,
+  PrimaryGeneratedColumn,
+} from "typeorm";
+import { User } from "./user.entity";
 
 export enum Provider {
   GOOGLE = "google",
   KAKAO = "kakao",
   APPLE = "apple",
+}
+
+@Entity("socialAuth")
+export class SocialAuth extends BaseEntity {
+  @PrimaryGeneratedColumn()
+  id: number;
+
+  @Column({ type: "varchar" })
+  socialId: string;
+
+  @Column({ type: "varchar" })
+  provider: Provider;
+
+  @OneToOne(() => User)
+  @JoinColumn()
+  user: User;
 }
