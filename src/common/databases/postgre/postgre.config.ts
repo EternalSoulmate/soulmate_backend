@@ -17,7 +17,6 @@ const dbConfig: PostgresConfig = {
   entities: [`${__dirname}/../../**/*.entity{.ts,.js}`],
   // 개발 환경에서만 자동 동기화 사용
   synchronize: process.env.NODE_ENV !== 'production',
-  logging: process.env.NODE_ENV !== 'production',
 };
 
 export class PostgresConnection implements DatabaseConnection<DataSource> {

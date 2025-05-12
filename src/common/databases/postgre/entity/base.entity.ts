@@ -1,15 +1,20 @@
-import { CreateDateColumn, UpdateDateColumn, Column } from 'typeorm';
+import {
+  CreateDateColumn,
+  UpdateDateColumn,
+  Column,
+  DeleteDateColumn,
+} from "typeorm";
 
 export abstract class BaseEntity {
-  @CreateDateColumn({ type: 'timestamp' })
+  @CreateDateColumn({ type: "timestamp" })
   createdAt: Date;
 
-  @UpdateDateColumn({ type: 'timestamp' })
+  @UpdateDateColumn({ type: "timestamp" })
   updatedAt: Date;
 
-  @Column({ type: 'timestamp', nullable: true })
+  @DeleteDateColumn({ type: "timestamp", nullable: true })
   deletedAt: Date;
 
   @Column({ nullable: true })
   deleteReason: string;
-} 
+}
