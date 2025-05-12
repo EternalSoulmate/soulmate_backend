@@ -1,10 +1,11 @@
-export class UpdateDiaryDto {// ?이걸로 받아도 되나???
+export class UpdateDiaryDto {
   title?: string;
   content?: string;
   image?: string;
   singURL?: string;
   isScrap?: boolean;
   isPublic?: boolean;
+  emotionId?: number;
 }
 
 export class UpdateDiaryResponseDto {
@@ -12,4 +13,5 @@ export class UpdateDiaryResponseDto {
   title: string;
   content: string;
   image: string;
+  emotionId: number;
 }
