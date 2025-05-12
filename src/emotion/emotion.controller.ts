@@ -1,9 +1,12 @@
-import { Controller, Delete, Get, Post, Put, Query, Body } from "@nestjs/common";
+import { Controller, Delete, Get, Post, Patch, Query, Body, UseGuards } from "@nestjs/common";
 import { EmotionService } from "./emotion.service";
-import { Emotion } from "src/common/databases/postgre/entity/emotion.entity";
 import { CreateEmotionDto } from "./dto/create.dto";
 import { UpdateEmotionDto } from "./dto/update.dto";
+import { ApiTags } from "@nestjs/swagger";
+import { AuthGuard } from "src/auth/common/auth.guard";
 
+@UseGuards(AuthGuard)
+@ApiTags("Emotion")
 @Controller("emotion")
 export class EmotionController {
     constructor(private readonly emotionService: EmotionService) {}
@@ -18,12 +21,12 @@ export class EmotionController {
         return this.emotionService.createEmotion(createEmotionDto);
     }
 
-    @Put()
-    async updateEmotion(@Body() updateEmotionDto: UpdateEmotionDto) {
-        return this.emotionService.updateEmotion(updateEmotionDto);
+    @Patch(":id")
+    async updateEmotion(@Query() emotionId: number, @Body() updateEmotionDto: UpdateEmotionDto) {
+        return this.emotionService.updateEmotion(emotionId, updateEmotionDto);
     }
 
-    @Delete()
+    @Delete(":id")
     async deleteEmotion(@Query() emotionId: number) {
         return this.emotionService.deleteEmotion(emotionId);
     }

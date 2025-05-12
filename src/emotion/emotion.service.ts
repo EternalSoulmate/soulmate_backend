@@ -3,10 +3,12 @@ import { EmotionRepository } from "./emotion.repository";
 import { Emotion } from "src/common/databases/postgre/entity/emotion.entity";
 import { CreateEmotionDto } from "./dto/create.dto";
 import { UpdateEmotionDto } from "./dto/update.dto";
-
+import { InjectRepository } from "@nestjs/typeorm";
 @Injectable()
 export class EmotionService {
-    constructor(private readonly emotionRepository: EmotionRepository) {}
+    constructor(
+        
+        private readonly emotionRepository: EmotionRepository) {}
 
     async getEmotions(): Promise<Emotion[]> {
         const emotions = await this.emotionRepository.findAll();
@@ -18,8 +20,8 @@ export class EmotionService {
         return emotion;
     }
 
-    async updateEmotion(updateEmotionDto: UpdateEmotionDto): Promise<number> {
-        const result = await this.emotionRepository.updateEmotion(updateEmotionDto);
+    async updateEmotion(emotionId: number, updateEmotionDto: UpdateEmotionDto): Promise<number> {
+        const result = await this.emotionRepository.updateEmotion(emotionId, updateEmotionDto);
         return result.affected;
     }
 
