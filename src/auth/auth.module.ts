@@ -45,3 +45,4 @@ import { User } from "../common/databases/postgre/entity/user.entity";
   exports: [AuthService, AuthGuard, "IJwtService", AuthJwtService],
 })
 export class AuthModule {}
+
