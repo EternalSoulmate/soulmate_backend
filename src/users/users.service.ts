@@ -29,6 +29,7 @@ import { RestoreUserReqDto } from "./dto/restoreUser";
 import { TransactionManager } from "../common/databases/postgre/transaction.manager";
 import { Provider } from "../common/databases/postgre/entity/socialAuth.entity";
 import { S3Connection } from "../common/databases/s3/s3Connect";
+import { getConnection } from "typeorm";
 @Injectable()
 export class UsersService {
   constructor(
@@ -65,8 +66,9 @@ export class UsersService {
 
     const createdUser = await this.transactionManager.runInTransaction(
       async (entityManager) => {
-        //const userImageUrl = await this.s3Connection.saveUserImage(userImage);
-        const userImageUrl = "https://defaultImage.png";
+        await this.s3Connection.connect();
+        const userImageUrl = await this.s3Connection.saveUserImage(userImage);
+
         const userEntity: CreatingUserDto = {
           email: userDto.email,
           name: userDto.name,

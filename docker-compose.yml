@@ -16,40 +16,13 @@ services:
     command: npm run start:debug
     env_file:
       - ${ENV_FILE:-.env}
-    environment:
-      NODE_ENV: ${NODE_ENV:-development}
-      DB_HOST: postgres
-      DB_PORT: 5432
-      DB_USERNAME: ${DB_USERNAME:-postgres}
-      DB_PASSWORD: ${DB_PASSWORD:-postgres}
-      DB_NAME: ${DB_NAME:-soulmate}
-      REDIS_HOST: ${REDIS_HOST:-redis}
-      REDIS_PORT: ${REDIS_PORT:-6379}
-      REDIS_PASSWORD: ${REDIS_PASSWORD:-redis_password}
-      REDIS_PREFIX: ${REDIS_PREFIX:-"soulmate:"}
     volumes:
       - .:/usr/src/app
       - ${LOG_PATH:-./logs}:/usr/src/app/logs
     networks:
       - soulmate_network
     depends_on:
-      - postgres
       - redis
-
-  postgres:
-    container_name: soulmate_db
-    image: postgres:16-alpine
-    ports:
-      - "${POSTGRES_PORT:-5555}:5432"
-    environment:
-      POSTGRES_USER: ${DB_USERNAME:-postgres}
-      POSTGRES_PASSWORD: ${DB_PASSWORD:-postgres}
-      POSTGRES_DB: ${DB_NAME:-soulmate}
-    volumes:
-      - postgres_data:/var/lib/postgresql/data
-    networks:
-      - soulmate_network
-    restart: always
 
   redis:
     container_name: soulmate_redis
@@ -67,5 +40,4 @@ networks:
     driver: bridge
 
 volumes:
-  postgres_data:
   redis_data:
