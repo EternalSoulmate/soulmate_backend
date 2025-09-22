@@ -17,4 +17,4 @@ COPY . .
 COPY nodemon.json .
 
 # 개발용 디버그 실행
-CMD ["npm", "run", "start:debug"]
+CMD ["npm", "run", "start:dev"]
