@@ -29,6 +29,7 @@ services:
       REDIS_PREFIX: ${REDIS_PREFIX:-"soulmate:"}
     volumes:
       - .:/usr/src/app
+      - ${NODE_MODULES_PATH:-./node_modules}:/usr/src/app/node_modules
       - ${LOG_PATH:-./logs}:/usr/src/app/logs
     networks:
       - soulmate_network
