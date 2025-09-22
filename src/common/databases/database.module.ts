@@ -2,7 +2,7 @@ import { Global, Module } from "@nestjs/common";
 import { TypeOrmModule } from "@nestjs/typeorm";
 import { PostgresConnection } from "./postgre/postgre.config";
 import { TransactionManager } from "./postgre/transaction.manager";
-//import { RedisConnection } from "./redis/redisConnect";
+import { RedisConnection } from "./redis/redisConnect";
 import { S3Connection } from "./s3/s3Connect";
 
 @Global()
@@ -18,9 +18,9 @@ import { S3Connection } from "./s3/s3Connect";
   providers: [
     PostgresConnection,
     TransactionManager,
-    //RedisConnection,
+    RedisConnection,
     S3Connection,
   ],
-  exports: [TransactionManager, S3Connection, /*RedisConnection*/],
+  exports: [TransactionManager, S3Connection, RedisConnection],
 })
 export class DatabaseModule {}
