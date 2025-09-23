@@ -88,10 +88,10 @@ export class DiariesRepository {
 
   async updateDiary(
     id: number,
-    updateDiaryDto: string
+    todayDiary
   ): Promise<UpdateResult> {
     const diary = this.diariesRepository.update(id, {
-      todayDiary: updateDiaryDto,
+      todayDiary: todayDiary,
     });
     return diary;
   }

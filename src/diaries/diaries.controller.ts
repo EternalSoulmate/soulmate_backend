@@ -80,7 +80,7 @@ export class DiariesController {
   @diariesSwagger.updateDiary()
   async updateDiary(
     @Param("id") id: number,
-    @Body() todayDiary: string,
+    @Body("todayDiary") todayDiary: string,
   ): Promise<UpdateResult> {
     return this.diariesService.updateDiary(id, todayDiary);
   }
