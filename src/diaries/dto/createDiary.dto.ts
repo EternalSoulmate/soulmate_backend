@@ -4,37 +4,53 @@ import {
   IsOptional,
   IsString,
   IsNumber,
+  ValidateNested,
+  IsArray,
+  Matches,
 } from "class-validator";
+import { Transform, Type } from "class-transformer";
+import { EmotionData } from "src/common/databases/postgre/entity/diary.entity";
+
 
 export class CreateDiaryDto {
-  @IsString()
-  @IsNotEmpty()
-  summary: string;
 
   @IsString()
   @IsNotEmpty()
-  content: string;
-
-  @IsNumber()
+  todayDiary: string;
+    
+  @IsString()
   @IsNotEmpty()
-  emotionId: number;
+  @Matches(/^\d{4}-\d{2}-\d{2}$/)
+  date: string;  // Date가 아닌 string으로 받기
 
+  @IsString()
+  @IsNotEmpty()
+  advice: string;
+
+  @IsArray()
+  @ValidateNested({ each: true }) // 배열의 각 요소를 검증
+  @Type(() => EmotionData)     // 타입 변환
+  @IsNotEmpty()
+  emotionData: EmotionData[];  //{emotion:number, summary:string, cause:string}[]
   @IsBoolean()
-  @IsNotEmpty()
+  @IsOptional()
   isScrap: boolean;
 
   @IsBoolean()
   @IsOptional()
-  // 사용하지 않으니까 일단은 optional로 true값 받게 설정
-  isPublic: boolean = true;
+  isPublic: boolean;
 
   @IsString()
   @IsOptional()
-  image?: string;
+  image: string;
 
   @IsString()
   @IsOptional()
-  singURL?: string;
+  singURL: string;
+
+  @IsNumber()
+  @IsOptional()
+  beforeId: number;
 }
 
 export class CreateDiaryResponseDto {

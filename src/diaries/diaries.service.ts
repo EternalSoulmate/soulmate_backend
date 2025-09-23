@@ -1,9 +1,8 @@
 import { Injectable } from "@nestjs/common";
 import { DiariesRepository } from "./diaries.repository";
 import { CreateDiaryDto } from "./dto/createDiary.dto";
-import { UpdateDiaryDto } from "./dto/updateDiary.dto";
 import { DiariesException } from "./diaries.exception";
-import { Diary } from "src/common/databases/postgre/entity/diary.entity";
+import { Diary, EmotionData } from "src/common/databases/postgre/entity/diary.entity";
 import { UpdateResult } from "typeorm";
 import { GetDiaryByDateRequestDto } from "./dto/getDiaryByDate.dto";
 import { stringStartEndDateValidation } from "./diaries.validation";
@@ -33,32 +32,29 @@ export class DiariesService {
 
   async getDiaryByDate(
     userId: string,
-    getDiaryByDate: GetDiaryByDateRequestDto
-  ): Promise<Diary[]> {
-    const dateDto = await stringStartEndDateValidation(getDiaryByDate);
-    const diaries = await this.diariesRepository.findDiariesByDate(
+    year: number,
+    month: number,
+    date: number
+  ): Promise<Diary> {
+    //const dateDto = await stringStartEndDateValidation(year, month, date);
+    const diary = await this.diariesRepository.findDiariesByDate(
       userId,
-      dateDto
+      year,
+      month,
+      date
     );
 
-    if (!diaries) {
+    if (!diary) {
       throw DiariesException.DiaryNotFound();
     }
 
-    return diaries;
+    return diary;
   }
 
-  //async getDiaryByDateWeek() {
-  //  const diaries = await this.diariesRepository.findDiariesByDateWeek();
-  //}
-
-  //async getDiaryByDateMonth() {
-  //  const diaries = await this.diariesRepository.findDiariesByDateMonth();
-  //}
-
-  //async getDiaryByDateYear() {
-  //  const diaries = await this.diariesRepository.findDiariesByDateYear();
-  //}
+  async getDiaryByMonth(userId: string, year: number, month: number): Promise<{date: Date, emotionData: EmotionData[]}[]> {
+    const diaries = await this.diariesRepository.findDiariesByMonth(userId, year, month);
+    return diaries;
+  }
 
   async createDiary(userId: string, createDiaryDto: CreateDiaryDto) {
     const findTodaysDiary = await this.diariesRepository.findTodaysDiary(
@@ -82,17 +78,16 @@ export class DiariesService {
 
   async updateDiary(
     id: number,
-    updateDiaryDto: UpdateDiaryDto
+    todayDiary: string
   ): Promise<UpdateResult> {
     const diary = await this.diariesRepository.findDiaryById(id);
 
     if (!diary) {
       throw DiariesException.DiaryNotFound();
     }
-    console.log(updateDiaryDto);
     const updatedDiary = await this.diariesRepository.updateDiary(
       id,
-      updateDiaryDto
+      todayDiary
     );
 
     if (!updatedDiary.affected) {

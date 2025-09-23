@@ -3,10 +3,12 @@ import { getDateDto, GetDiaryByDateRequestDto } from "./dto/getDiaryByDate.dto";
 import { DiariesException } from "./diaries.exception";
 
 export async function stringStartEndDateValidation(
-  getDiaryByDateDto: GetDiaryByDateRequestDto
+  year: number,
+  month: number,
+  date: number
 ): Promise<getDateDto> {
-  const startDate = new Date(getDiaryByDateDto.startDate);
-  const endDate = new Date(getDiaryByDateDto.endDate);
+  const startDate = new Date(year, month, date);
+  const endDate = new Date(year, month, date);
   if (!isValid(startDate) || !isValid(endDate)) {
     throw DiariesException.InvalidDate();
   }

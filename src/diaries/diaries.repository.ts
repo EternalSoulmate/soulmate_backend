@@ -1,7 +1,6 @@
 import { Between, Repository, UpdateResult } from "typeorm";
-import { Diary } from "src/common/databases/postgre/entity/diary.entity";
+import { Diary, EmotionData } from "src/common/databases/postgre/entity/diary.entity";
 import { CreateDiaryDto } from "./dto/createDiary.dto";
-import { UpdateDiaryDto } from "./dto/updateDiary.dto";
 import { getDateDto } from "./dto/getDiaryByDate.dto";
 import { InjectRepository } from "@nestjs/typeorm";
 export class DiariesRepository {
@@ -17,14 +16,26 @@ export class DiariesRepository {
 
   async findDiariesByDate(
     userId: string,
-    { startDate, endDate }: getDateDto
-  ): Promise<Diary[]> {
-    const diaries = await this.diariesRepository.find({
-      relations: { user: true },
-      where: { user: { id: userId }, createdAt: Between(startDate, endDate) },
-      order: { createdAt: "DESC" },
+    year: number,
+    month: number,
+    date: number
+  ): Promise<Diary> {
+
+    const diary = await this.diariesRepository.findOne({
+      where: { user: { id: userId }, date: new Date(year, month-1, date) },
     });
-    return diaries;
+    return diary;
+  }
+  async findDiariesByMonth(userId: string, year: number, month: number): Promise<{date: Date, emotionData: EmotionData[]}[]> {
+    const diaries = await this.diariesRepository.find({
+      where: { user: { id: userId }, date: Between(new Date(year, month-1, 1), new Date(year, month, 0)) },
+      order: { date: "ASC" },
+    });
+    console.log(diaries);
+    return diaries.map(diary => ({
+      date: diary.date,
+      emotionData: diary.emotionData,
+    }));
   }
 
   async findDiaryByUserId(userId: string): Promise<Diary[]> {
@@ -40,7 +51,7 @@ export class DiariesRepository {
     });
     return diary;
   }
-
+  // 동시에 만들어지는 문제 발견
   async findTodaysDiary(userId: string): Promise<Diary> {
     const today = new Date();
     const startOfDay = new Date(
@@ -57,7 +68,7 @@ export class DiariesRepository {
     const diary = await this.diariesRepository.findOne({
       where: {
         user: { id: userId },
-        createdAt: Between(startOfDay, endOfDay),
+        date: Between(startOfDay, endOfDay),
       },
       relations: { user: true },
     });
@@ -71,18 +82,16 @@ export class DiariesRepository {
     const diary = this.diariesRepository.create({
       ...createDiaryDto,
       user: { id: userId },
-      emotion: { id: createDiaryDto.emotionId },
     });
     return this.diariesRepository.save(diary);
   }
 
   async updateDiary(
     id: number,
-    updateDiaryDto: UpdateDiaryDto
+    updateDiaryDto: string
   ): Promise<UpdateResult> {
     const diary = this.diariesRepository.update(id, {
-      ...updateDiaryDto,
-      emotion: { id: updateDiaryDto.emotionId },
+      todayDiary: updateDiaryDto,
     });
     return diary;
   }

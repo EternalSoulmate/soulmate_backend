@@ -13,10 +13,8 @@ import { DiariesService } from "./diaries.service";
 import { diariesSwagger } from "./diaries.swagger";
 import { ApiTags } from "@nestjs/swagger";
 import { CreateDiaryDto } from "./dto/createDiary.dto";
-import { UpdateDiaryDto } from "./dto/updateDiary.dto";
 import { UpdateResult } from "typeorm";
-import { Diary } from "src/common/databases/postgre/entity/diary.entity";
-import { GetDiaryByDateRequestDto } from "./dto/getDiaryByDate.dto";
+import { Diary, EmotionData } from "src/common/databases/postgre/entity/diary.entity";
 import { User } from "src/common/databases/postgre/entity/user.entity";
 import { GetUser } from "src/common/decorators/user.decorator";
 import { AuthGuard } from "src/auth/common/auth.guard";
@@ -38,26 +36,30 @@ export class DiariesController {
     return this.diariesService.getDiaryByUserId(user.id);
   }
 
-  @Get("date")
+  @Get("month")// 감정 정보만 추출
   @diariesSwagger.getDiaryByDate()
   async getDiaryByDate(
     @GetUser() user: User,
-    @Query() getDiaryByDateDto: GetDiaryByDateRequestDto
-  ): Promise<Diary[]> {
-    return this.diariesService.getDiaryByDate(user.id, getDiaryByDateDto);
+    @Query("year") year: string,
+    @Query("month") month: string
+  ): Promise<{date: Date, emotionData: EmotionData[]}[]> {// 날짜 순서대로 줄거니까 일자 맞게 시작점 정해서 나열하면 됨 -> 날짜별로 null 값이 있어서 안 됨
+    const yearNumber = parseInt(year);
+    const monthNumber = parseInt(month);
+    return this.diariesService.getDiaryByMonth(user.id, yearNumber, monthNumber);
   }
 
-  //@Get("week")
-  //@diariesSwagger.getDiaryByDateWeek()
-  //async getDiaryByDateWeek(): Promise<Diary[]> {
-  //  return this.diariesService.getDiaryByDateWeek();
-  //}
-
-  //@Get("month")
-  //@diariesSwagger.getDiaryByDateMonth()
-  //async getDiaryByDateMonth(): Promise<Diary[]> {
-  //  return this.diariesService.getDiaryByDateMonth();
-  //}
+  @Get("date")// 해당 날짜의 상세 정보 싹다 출력
+  async getDiaryByDateMonth(
+    @GetUser() user: User,
+    @Query("year") year: string,
+    @Query("month") month: string,
+    @Query("date") date: string
+  ): Promise<Diary> {
+    const yearNumber = parseInt(year);
+    const monthNumber = parseInt(month);
+    const dateNumber = parseInt(date);
+    return this.diariesService.getDiaryByDate(user.id, yearNumber, monthNumber, dateNumber);
+  }
 
   //@Get("year")
   //@diariesSwagger.getDiaryByDateYear()
@@ -78,9 +80,9 @@ export class DiariesController {
   @diariesSwagger.updateDiary()
   async updateDiary(
     @Param("id") id: number,
-    @Body() updateDiaryDto: UpdateDiaryDto
+    @Body() todayDiary: string,
   ): Promise<UpdateResult> {
-    return this.diariesService.updateDiary(id, updateDiaryDto);
+    return this.diariesService.updateDiary(id, todayDiary);
   }
 
   @Delete(":id")

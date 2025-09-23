@@ -3,7 +3,6 @@ import { ApiParam, ApiResponse } from "@nestjs/swagger"
 import { ApiBody } from "@nestjs/swagger/dist/decorators/api-body.decorator"
 import { CreateDiaryDto } from "./dto/createDiary.dto"
 import { ApiOperation } from "@nestjs/swagger"
-import { UpdateDiaryDto } from "./dto/updateDiary.dto"
 export const diariesSwagger = {
   createDiary: () => (
     applyDecorators(
@@ -17,7 +16,7 @@ export const diariesSwagger = {
     applyDecorators(
       ApiParam({ name: "id", type: Number, description: "The id of the diary to update" }),
       ApiOperation({ summary: "Update a diary" }),
-      ApiBody({ type: UpdateDiaryDto }),
+      ApiBody({ type: String }),
       ApiResponse({ status: 200, description: "The diary has been successfully updated." }),
       ApiResponse({ status: 400, description: "Bad Request" }),
     )
