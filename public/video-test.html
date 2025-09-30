@@ -1,0 +1,551 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>영상 스트림 테스트</title>
+    <script src="https://cdn.socket.io/4.8.1/socket.io.min.js"></script>
+    <style>
+        body {
+            font-family: Arial, sans-serif;
+            max-width: 1200px;
+            margin: 0 auto;
+            padding: 20px;
+            background-color: #f5f5f5;
+        }
+        .container {
+            background: white;
+            padding: 20px;
+            border-radius: 10px;
+            box-shadow: 0 2px 10px rgba(0,0,0,0.1);
+        }
+        .video-container {
+            display: flex;
+            gap: 20px;
+            margin: 20px 0;
+            flex-wrap: wrap;
+        }
+        .video-section {
+            flex: 1;
+            min-width: 300px;
+        }
+        video, canvas {
+            width: 100%;
+            max-width: 400px;
+            height: 300px;
+            border: 2px solid #ddd;
+            border-radius: 8px;
+            background-color: #000;
+        }
+        .controls {
+            margin: 20px 0;
+            display: flex;
+            gap: 10px;
+            flex-wrap: wrap;
+        }
+        button {
+            padding: 12px 24px;
+            border: none;
+            border-radius: 6px;
+            cursor: pointer;
+            font-weight: bold;
+            transition: all 0.3s;
+        }
+        button:disabled {
+            opacity: 0.5;
+            cursor: not-allowed;
+        }
+        .start { background-color: #4CAF50; color: white; }
+        .start:hover:not(:disabled) { background-color: #45a049; }
+        .stop { background-color: #f44336; color: white; }
+        .stop:hover:not(:disabled) { background-color: #da190b; }
+        .info { background-color: #2196F3; color: white; }
+        .info:hover:not(:disabled) { background-color: #0b7dda; }
+        .log {
+            background-color: #1e1e1e;
+            color: #00ff00;
+            padding: 15px;
+            border-radius: 5px;
+            height: 200px;
+            overflow-y: auto;
+            font-family: 'Courier New', monospace;
+            font-size: 12px;
+            margin-top: 20px;
+        }
+        .status {
+            padding: 15px;
+            margin: 10px 0;
+            border-radius: 5px;
+            font-weight: bold;
+            text-align: center;
+        }
+        .connected { 
+            background-color: #d4edda; 
+            color: #155724; 
+            border: 1px solid #c3e6cb;
+        }
+        .disconnected { 
+            background-color: #f8d7da; 
+            color: #721c24; 
+            border: 1px solid #f5c6cb;
+        }
+        .stats {
+            display: grid;
+            grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+            gap: 15px;
+            margin: 20px 0;
+        }
+        .stat-card {
+            background: #f8f9fa;
+            padding: 15px;
+            border-radius: 8px;
+            text-align: center;
+        }
+        .stat-value {
+            font-size: 24px;
+            font-weight: bold;
+            color: #2196F3;
+        }
+        .stat-label {
+            font-size: 12px;
+            color: #666;
+            margin-top: 5px;
+        }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <h1>🎥 영상+음성 스트림 테스트 클라이언트</h1>
+        
+        <div id="status" class="status disconnected">🔴 서버 연결 안됨</div>
+        
+        <div class="controls">
+            <button id="connectBtn" class="info">🔌 서버 연결</button>
+            <button id="startStreamBtn" class="start" disabled>📹 스트림 시작</button>
+            <button id="stopStreamBtn" class="stop" disabled>⏹️ 스트림 중지</button>
+            <button id="getStatusBtn" class="info" disabled>📊 상태 확인</button>
+            <button id="clearLogBtn" class="info">🗑️ 로그 지우기</button>
+        </div>
+
+        <div class="stats">
+            <div class="stat-card">
+                <div id="framesSent" class="stat-value">0</div>
+                <div class="stat-label">전송된 영상 프레임</div>
+            </div>
+            <div class="stat-card">
+                <div id="audioFramesSent" class="stat-value">0</div>
+                <div class="stat-label">전송된 음성 프레임</div>
+            </div>
+            <div class="stat-card">
+                <div id="framesReceived" class="stat-value">0</div>
+                <div class="stat-label">받은 프레임</div>
+            </div>
+            <div class="stat-card">
+                <div id="aiAnalysis" class="stat-value">0</div>
+                <div class="stat-label">AI 분석 결과</div>
+            </div>
+            <div class="stat-card">
+                <div id="streamDuration" class="stat-value">0s</div>
+                <div class="stat-label">스트림 시간</div>
+            </div>
+        </div>
+        
+        <div class="video-container">
+            <div class="video-section">
+                <h3>📤 내 영상 (송신)</h3>
+                <video id="localVideo" autoplay muted playsinline></video>
+            </div>
+            <div class="video-section">
+                <h3>📥 받은 영상 (수신)</h3>
+                <canvas id="remoteCanvas"></canvas>
+            </div>
+        </div>
+        
+        <div>
+            <h3>📋 실시간 로그</h3>
+            <div id="log" class="log"></div>
+        </div>
+    </div>
+
+    <script>
+        let socket = null;
+        let localStream = null;
+        let sessionId = null;
+        let frameSequence = 0;
+        let audioSequence = 0;
+        let streamInterval = null;
+        let startTime = null;
+        let durationInterval = null;
+        let mediaRecorder = null;
+        let audioContext = null;
+
+        // 통계 변수
+        let stats = {
+            framesSent: 0,
+            audioFramesSent: 0,
+            framesReceived: 0,
+            aiAnalysis: 0
+        };
+
+        // DOM 요소들
+        const statusDiv = document.getElementById('status');
+        const logDiv = document.getElementById('log');
+        const localVideo = document.getElementById('localVideo');
+        const remoteCanvas = document.getElementById('remoteCanvas');
+        const remoteCtx = remoteCanvas.getContext('2d');
+        
+        const connectBtn = document.getElementById('connectBtn');
+        const startStreamBtn = document.getElementById('startStreamBtn');
+        const stopStreamBtn = document.getElementById('stopStreamBtn');
+        const getStatusBtn = document.getElementById('getStatusBtn');
+        const clearLogBtn = document.getElementById('clearLogBtn');
+
+        // 통계 업데이트
+        function updateStats() {
+            document.getElementById('framesSent').textContent = stats.framesSent;
+            document.getElementById('audioFramesSent').textContent = stats.audioFramesSent;
+            document.getElementById('framesReceived').textContent = stats.framesReceived;
+            document.getElementById('aiAnalysis').textContent = stats.aiAnalysis;
+        }
+
+        // 스트림 시간 업데이트
+        function updateDuration() {
+            if (startTime) {
+                const duration = Math.floor((Date.now() - startTime) / 1000);
+                document.getElementById('streamDuration').textContent = duration + 's';
+            }
+        }
+
+        // 로그 함수
+        function addLog(message, type = 'info') {
+            const timestamp = new Date().toLocaleTimeString();
+            const colors = {
+                info: '#00ff00',
+                error: '#ff4444',
+                warning: '#ffaa00',
+                success: '#44ff44'
+            };
+            logDiv.innerHTML += `<span style="color: ${colors[type]}">[${timestamp}] ${message}</span><br>`;
+            logDiv.scrollTop = logDiv.scrollHeight;
+            console.log(message);
+        }
+
+        // 상태 업데이트
+        function updateStatus(connected) {
+            if (connected) {
+                statusDiv.textContent = '🟢 서버 연결됨';
+                statusDiv.className = 'status connected';
+                connectBtn.textContent = '🔌 연결 해제';
+                startStreamBtn.disabled = false;
+                getStatusBtn.disabled = false;
+            } else {
+                statusDiv.textContent = '🔴 서버 연결 안됨';
+                statusDiv.className = 'status disconnected';
+                connectBtn.textContent = '🔌 서버 연결';
+                startStreamBtn.disabled = true;
+                stopStreamBtn.disabled = true;
+                getStatusBtn.disabled = true;
+            }
+        }
+
+        // 서버 연결
+        connectBtn.addEventListener('click', () => {
+            if (socket && socket.connected) {
+                socket.disconnect();
+                return;
+            }
+
+            addLog('서버 연결 시도 중...', 'info');
+            
+            // Socket.IO 연결 (video 네임스페이스)
+            socket = io('http://localhost:3000/video', {
+                transports: ['websocket', 'polling']
+            });
+            
+            socket.on('connect', () => {
+                addLog('✅ 서버에 연결되었습니다', 'success');
+                updateStatus(true);
+            });
+
+            socket.on('disconnect', () => {
+                addLog('❌ 서버 연결이 해제되었습니다', 'error');
+                updateStatus(false);
+            });
+
+            socket.on('connect_error', (error) => {
+                addLog(`❌ 연결 실패: ${error.message}`, 'error');
+            });
+
+            socket.on('connection-established', (data) => {
+                addLog(`🆔 클라이언트 ID: ${data.clientId}`, 'info');
+            });
+
+            socket.on('video-stream-started', (data) => {
+                addLog(`🎬 스트림 시작됨: ${data.sessionId}`, 'success');
+                stopStreamBtn.disabled = false;
+                startTime = Date.now();
+                durationInterval = setInterval(updateDuration, 1000);
+            });
+
+            socket.on('video-stream-stopped', (data) => {
+                addLog(`⏹️ 스트림 중지됨: ${data.sessionId}`, 'warning');
+                stopStreamBtn.disabled = true;
+                if (durationInterval) {
+                    clearInterval(durationInterval);
+                    durationInterval = null;
+                }
+            });
+
+            socket.on('video-frame-display', (data) => {
+                stats.framesReceived++;
+                updateStats();
+                addLog(`📥 프레임 수신: ${data.frameId}`, 'info');
+                displayFrame(data.frameData);
+            });
+
+            socket.on('audio-frame-display', (data) => {
+                addLog(`🎵 음성 프레임 수신: ${data.frameId}`, 'info');
+            });
+
+            socket.on('audio-frame-error', (data) => {
+                addLog(`❌ 음성 프레임 에러: ${data.error}`, 'error');
+            });
+
+            socket.on('ai-analysis-result', (data) => {
+                stats.aiAnalysis++;
+                updateStats();
+                const emotions = data.analysis.emotions?.join(', ') || '없음';
+                addLog(`🤖 AI 분석: 감정=[${emotions}], 신뢰도=${data.analysis.confidence}`, 'success');
+            });
+
+            socket.on('video-stream-error', (data) => {
+                addLog(`❌ 스트림 에러: ${data.error}`, 'error');
+            });
+
+            socket.on('stream-status-response', (data) => {
+                addLog(`📊 스트림 상태: ${data.status}`, 'info');
+            });
+
+            socket.on('new-video-stream', (data) => {
+                addLog(`👥 새로운 스트림: ${data.userId}`, 'info');
+            });
+        });
+
+        // 카메라 및 마이크 접근 및 스트림 시작
+        startStreamBtn.addEventListener('click', async () => {
+            try {
+                addLog('📹🎤 카메라 및 마이크 접근 중...', 'info');
+                
+                // 사용자 카메라 및 마이크 접근
+                localStream = await navigator.mediaDevices.getUserMedia({
+                    video: { 
+                        width: { ideal: 640 }, 
+                        height: { ideal: 480 }, 
+                        frameRate: { ideal: 30 }
+                    },
+                    audio: true // 음성 활성화
+                });
+                
+                localVideo.srcObject = localStream;
+                addLog('✅ 카메라 및 마이크 접근 성공', 'success');
+
+                // 세션 ID 생성
+                sessionId = 'session_' + Date.now() + '_' + Math.random().toString(36).substr(2, 9);
+                
+                // 스트림 시작 요청
+                socket.emit('start-video-stream', {
+                    sessionId: sessionId,
+                    userId: 'test_user_' + Date.now(),
+                    quality: {
+                        width: 640,
+                        height: 480,
+                        frameRate: 30,
+                        bitrate: 1000
+                    },
+                    enableAudio: true, // 음성 활성화
+                    recordingEnabled: false,
+                    aiProcessingEnabled: true
+                });
+
+                // 프레임 전송 시작
+                startFrameCapture();
+                // 음성 전송 시작
+                startAudioCapture();
+                
+            } catch (error) {
+                addLog(`❌ 카메라/마이크 접근 실패: ${error.message}`, 'error');
+            }
+        });
+
+        // 프레임 캡처 및 전송
+        function startFrameCapture() {
+            const canvas = document.createElement('canvas');
+            const ctx = canvas.getContext('2d');
+            canvas.width = 640;
+            canvas.height = 480;
+
+            addLog('🎬 프레임 캡처 시작 (10fps)', 'info');
+
+            streamInterval = setInterval(() => {
+                if (localVideo.videoWidth > 0 && localVideo.videoHeight > 0) {
+                    // 비디오를 캔버스에 그리기
+                    ctx.drawImage(localVideo, 0, 0, canvas.width, canvas.height);
+                    
+                    // 캔버스를 base64로 변환 (JPEG, 품질 0.7)
+                    const frameData = canvas.toDataURL('image/jpeg', 0.7).split(',')[1];
+                    
+                    // 프레임 전송
+                    const frameId = 'frame_' + Date.now() + '_' + frameSequence;
+                    socket.emit('video-frame', {
+                        sessionId: sessionId,
+                        frameId: frameId,
+                        timestamp: Date.now(),
+                        frameData: frameData,
+                        sequenceNumber: frameSequence++
+                    });
+
+                    stats.framesSent++;
+                    updateStats();
+                }
+            }, 100); // 100ms마다 (10fps)
+        }
+
+        // 음성 캡처 및 전송
+        function startAudioCapture() {
+            try {
+                // 마이크 스트림에서 오디오 트랙 가져오기
+                const audioTrack = localStream.getAudioTracks()[0];
+                if (!audioTrack) {
+                    addLog('❌ 오디오 트랙을 찾을 수 없습니다', 'error');
+                    return;
+                }
+
+                addLog('🎤 음성 캡처 시작', 'info');
+
+                // MediaRecorder로 음성 녹음
+                const audioStream = new MediaStream([audioTrack]);
+                mediaRecorder = new MediaRecorder(audioStream, {
+                    mimeType: 'audio/webm;codecs=opus'
+                });
+
+                // 1초마다 음성 데이터 수집
+                mediaRecorder.ondataavailable = (event) => {
+                    if (event.data.size > 0) {
+                        // Blob을 Base64로 변환
+                        const reader = new FileReader();
+                        reader.onloadend = () => {
+                            const base64Audio = reader.result.split(',')[1];
+                            
+                            // 음성 프레임 전송
+                            const audioFrameId = 'audio_' + Date.now() + '_' + audioSequence;
+                            socket.emit('audio-frame', {
+                                sessionId: sessionId,
+                                frameId: audioFrameId,
+                                timestamp: Date.now(),
+                                audioData: base64Audio,
+                                sequenceNumber: audioSequence++,
+                                format: 'webm'
+                            });
+
+                            stats.audioFramesSent++;
+                            updateStats();
+                            addLog(`🎤 음성 프레임 전송: ${audioFrameId}`, 'info');
+                        };
+                        reader.readAsDataURL(event.data);
+                    }
+                };
+
+                // 1초마다 데이터 수집
+                mediaRecorder.start(1000);
+
+            } catch (error) {
+                addLog(`❌ 음성 캡처 실패: ${error.message}`, 'error');
+            }
+        }
+
+        // 받은 프레임 표시
+        function displayFrame(base64Data) {
+            const img = new Image();
+            img.onload = () => {
+                remoteCanvas.width = img.width;
+                remoteCanvas.height = img.height;
+                remoteCtx.drawImage(img, 0, 0);
+            };
+            img.src = 'data:image/jpeg;base64,' + base64Data;
+        }
+
+        // 스트림 중지
+        stopStreamBtn.addEventListener('click', () => {
+            if (streamInterval) {
+                clearInterval(streamInterval);
+                streamInterval = null;
+                addLog('⏹️ 프레임 캡처 중지', 'warning');
+            }
+
+            // 음성 녹음 중지
+            if (mediaRecorder && mediaRecorder.state !== 'inactive') {
+                mediaRecorder.stop();
+                addLog('🎤 음성 녹음 중지', 'warning');
+            }
+            
+            if (localStream) {
+                localStream.getTracks().forEach(track => track.stop());
+                localStream = null;
+                localVideo.srcObject = null;
+                addLog('📹🎤 카메라/마이크 해제', 'warning');
+            }
+
+            if (socket && sessionId) {
+                socket.emit('stop-video-stream', {
+                    sessionId: sessionId,
+                    userId: 'test_user',
+                    reason: '사용자 요청'
+                });
+            }
+
+            frameSequence = 0;
+            audioSequence = 0;
+            startTime = null;
+            if (durationInterval) {
+                clearInterval(durationInterval);
+                durationInterval = null;
+            }
+            
+            // 통계 초기화
+            stats = { framesSent: 0, audioFramesSent: 0, framesReceived: 0, aiAnalysis: 0 };
+            updateStats();
+            document.getElementById('streamDuration').textContent = '0s';
+        });
+
+        // 상태 확인
+        getStatusBtn.addEventListener('click', () => {
+            if (socket && sessionId) {
+                socket.emit('get-stream-status', { sessionId: sessionId });
+                addLog('📊 상태 확인 요청 전송', 'info');
+            }
+        });
+
+        // 로그 지우기
+        clearLogBtn.addEventListener('click', () => {
+            logDiv.innerHTML = '';
+            addLog('🗑️ 로그가 지워졌습니다', 'info');
+        });
+
+        // 페이지 로드 시 초기화
+        window.addEventListener('load', () => {
+            addLog('🚀 영상+음성 스트림 테스트 클라이언트 시작', 'success');
+            updateStats();
+        });
+
+        // 페이지 종료 시 정리
+        window.addEventListener('beforeunload', () => {
+            if (socket) {
+                socket.disconnect();
+            }
+            if (localStream) {
+                localStream.getTracks().forEach(track => track.stop());
+            }
+        });
+    </script>
+</body>
+</html>

@@ -5,12 +5,15 @@ import helmet from "helmet";
 import { DocumentBuilder, SwaggerModule } from "@nestjs/swagger";
 import { ValidationPipe } from "@nestjs/common";
 import { HttpErrorFilter } from "./common/exceptions/http-exception.filter";
+import { IoAdapter } from "@nestjs/platform-socket.io";
+import { NestExpressApplication } from "@nestjs/platform-express";
+import { join } from "path";
 
 async function bootstrap() {
-  const app = await NestFactory.create(AppModule, {
-    // 👇 이 부분을 추가하여 모든 레벨의 로그를 항상 출력하도록 설정
-    logger: ['log', 'warn', 'error', 'debug', 'verbose'],
-  });
+  const app = await NestFactory.create<NestExpressApplication>(AppModule);
+
+  app.useStaticAssets(join(__dirname, '..', 'public'));
+  app.useWebSocketAdapter(new IoAdapter(app));
 
   // 유효성 검증 파이프 적용
   app.useGlobalPipes(
