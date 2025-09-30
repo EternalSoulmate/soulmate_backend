@@ -10,6 +10,7 @@ import { DiariesModule } from "./diaries/diaries.module";
 import { EmailModule } from "./common/email/email.module";
 import emailConfig from "./common/email/email.config";
 import { ConfigModule } from "@nestjs/config";
+import { VideoSocketModule } from "./socket/video/video.module";
 
 @Module({
   imports: [
@@ -23,6 +24,7 @@ import { ConfigModule } from "@nestjs/config";
     DiariesModule,
     EmailModule,
     EmotionModule,
+    VideoSocketModule,
   ],
   controllers: [AppController],
   providers: [AppService],
