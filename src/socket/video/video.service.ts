@@ -1,8 +1,6 @@
 import { Injectable, Logger } from '@nestjs/common';
-import { exec } from 'child_process';
-import { promisify } from 'util';
-import * as fs from 'fs';
-import * as path from 'path';
+import { InjectQueue } from '@nestjs/bull';
+import { Queue } from 'bull';
 import { 
   VideoStreamStatus, 
   VideoMetadata, 
@@ -20,8 +18,6 @@ import {
 } from './dto/video.dto';
 import { VideoS3Service } from '../../common/databases/s3/video-s3.service';
 
-const execAsync = promisify(exec);
-
 @Injectable()
 export class VideoService {
   private readonly logger = new Logger(VideoService.name);
@@ -33,7 +29,10 @@ export class VideoService {
   private segmentCounters = new Map<string, number>();
   private audioSegmentCounters = new Map<string, number>();
 
-  constructor(private readonly videoS3Service: VideoS3Service) {}
+  constructor(
+    private readonly videoS3Service: VideoS3Service,
+    @InjectQueue('video-processing') private readonly videoQueue: Queue,
+  ) {}
 
   // 영상+음성 스트림 시작
   async startVideoStream(startStreamDto: StartVideoStreamDto): Promise<VideoMetadata> {
@@ -82,7 +81,7 @@ export class VideoService {
     this.logger.log(`음성 세그먼트 업로드 스케줄 시작: ${sessionId} (10초 간격)`);
   }
 
-  // 10초 영상 세그먼트 생성 및 업로드
+  // 10초 영상 세그먼트 생성 및 업로드 (Bull Queue 사용)
   private async createAndUploadVideoSegment(sessionId: string): Promise<void> {
     try {
       const frames = this.frameBuffer.get(sessionId);
@@ -102,34 +101,37 @@ export class VideoService {
 
       const segmentNumber = this.segmentCounters.get(sessionId) + 1;
       this.segmentCounters.set(sessionId, segmentNumber);
-
-      // 프레임들을 영상으로 병합
-      const videoBuffer = await this.mergeFramesToVideo(segmentFrames);
       
       const startTimestamp = segmentFrames[0].timestamp;
       const endTimestamp = segmentFrames[segmentFrames.length - 1].timestamp;
 
-      // S3에 영상 세그먼트 업로드
-      const videoUrl = await this.videoS3Service.uploadVideoSegment(
+      // Buffer를 Base64로 직렬화
+      const serializedFrames = segmentFrames.map(frame => ({
+        ...frame,
+        frameBuffer: frame.frameBuffer.toString('base64') // Buffer -> Base64
+      }));
+
+      // Queue에 작업 추가 (블로킹 없음!)
+      await this.videoQueue.add('merge-video', {
         sessionId,
-        videoBuffer,
+        frames: serializedFrames,
         segmentNumber,
         startTimestamp,
         endTimestamp
-      );
+      });
 
-      this.logger.log(`영상 세그먼트 생성 완료: ${sessionId} 세그먼트 ${segmentNumber} -> ${videoUrl}`);
+      this.logger.log(`📤 [Queue] 영상 세그먼트 작업 추가됨: ${sessionId} 세그먼트 ${segmentNumber} (${segmentFrames.length}개 프레임)`);
 
       // 업로드된 프레임들은 버퍼에서 제거 (메모리 절약)
       const remainingFrames = frames.filter(frame => frame.timestamp > endTimestamp);
       this.frameBuffer.set(sessionId, remainingFrames);
 
     } catch (error) {
-      this.logger.error(`영상 세그먼트 생성 실패 (${sessionId}): ${error}`);
+      this.logger.error(`영상 세그먼트 작업 추가 실패 (${sessionId}): ${error}`);
     }
   }
 
-  // 10초 음성 세그먼트 생성 및 업로드
+  // 10초 음성 세그먼트 생성 및 업로드 (Bull Queue 사용)
   private async createAndUploadAudioSegment(sessionId: string): Promise<void> {
     try {
       const frames = this.audioBuffer.get(sessionId);
@@ -149,150 +151,38 @@ export class VideoService {
 
       const segmentNumber = this.audioSegmentCounters.get(sessionId) + 1;
       this.audioSegmentCounters.set(sessionId, segmentNumber);
-
-      // 음성 프레임들을 병합
-      const audioBuffer = await this.mergeAudioFrames(segmentFrames);
       
       const startTimestamp = segmentFrames[0].timestamp;
       const endTimestamp = segmentFrames[segmentFrames.length - 1].timestamp;
 
-      // S3에 음성 세그먼트 업로드
-      const audioUrl = await this.videoS3Service.uploadAudioSegment(
+      // Buffer를 Base64로 직렬화
+      const serializedFrames = segmentFrames.map(frame => ({
+        ...frame,
+        audioBuffer: frame.audioBuffer.toString('base64') // Buffer -> Base64
+      }));
+
+      // Queue에 작업 추가 (블로킹 없음!)
+      await this.videoQueue.add('merge-audio', {
         sessionId,
-        audioBuffer,
+        frames: serializedFrames,
         segmentNumber,
         startTimestamp,
         endTimestamp,
-        'webm'
-      );
+        format: 'webm'
+      });
 
-      this.logger.log(`음성 세그먼트 생성 완료: ${sessionId} 세그먼트 ${segmentNumber} -> ${audioUrl}`);
+      this.logger.log(`📤 [Queue] 음성 세그먼트 작업 추가됨: ${sessionId} 세그먼트 ${segmentNumber} (${segmentFrames.length}개 프레임)`);
 
       // 업로드된 프레임들은 버퍼에서 제거
       const remainingFrames = frames.filter(frame => frame.timestamp > endTimestamp);
       this.audioBuffer.set(sessionId, remainingFrames);
 
     } catch (error) {
-      this.logger.error(`음성 세그먼트 생성 실패 (${sessionId}): ${error}`);
+      this.logger.error(`음성 세그먼트 작업 추가 실패 (${sessionId}): ${error}`);
     }
   }
 
-  // FFmpeg를 사용한 영상 병합
-  private async mergeFramesToVideo(frames: VideoFrameData[]): Promise<Buffer> {
-    this.logger.log(`🎬 FFmpeg로 ${frames.length}개 프레임을 영상으로 병합 시작...`);
-    
-    if (frames.length === 0) {
-      throw new Error('병합할 프레임이 없습니다');
-    }
-
-    const tempDir = `/tmp/video-frames-${Date.now()}`;
-    const outputPath = `/tmp/output-${Date.now()}.mp4`;
-
-    try {
-      // 임시 디렉토리 생성
-      if (!fs.existsSync(tempDir)) {
-        fs.mkdirSync(tempDir, { recursive: true });
-      }
-
-      this.logger.log(`📁 임시 디렉토리 생성: ${tempDir}`);
-
-      // 프레임들을 개별 이미지 파일로 저장
-      const framePaths: string[] = [];
-      for (let i = 0; i < frames.length; i++) {
-        const framePath = path.join(tempDir, `frame_${i.toString().padStart(4, '0')}.jpg`);
-        fs.writeFileSync(framePath, frames[i].frameBuffer);
-        framePaths.push(framePath);
-      }
-
-      this.logger.log(`💾 ${framePaths.length}개 프레임 파일 저장 완료`);
-
-      // FFmpeg 명령어로 영상 생성
-      const ffmpegCommand = [
-        'ffmpeg',
-        '-y', // 덮어쓰기
-        '-r 10', // 10fps
-        `-i ${tempDir}/frame_%04d.jpg`, // 입력 파일 패턴
-        '-c:v libx264', // H.264 코덱
-        '-pix_fmt yuv420p', // 픽셀 포맷
-        '-movflags +faststart', // 웹 최적화
-        outputPath
-      ].join(' ');
-
-      this.logger.log(`🎬 FFmpeg 실행: ${ffmpegCommand}`);
-      
-      const { stdout, stderr } = await execAsync(ffmpegCommand);
-      
-      if (stderr) {
-        this.logger.log(`FFmpeg stderr: ${stderr}`);
-      }
-
-      // 생성된 영상 파일이 존재하는지 확인
-      if (!fs.existsSync(outputPath)) {
-        throw new Error('FFmpeg로 영상 파일이 생성되지 않았습니다');
-      }
-
-      // 생성된 영상 파일 읽기
-      const videoBuffer = fs.readFileSync(outputPath);
-      this.logger.log(`📹 영상 파일 생성 완료: ${videoBuffer.length} bytes`);
-
-      // 임시 파일들 정리
-      framePaths.forEach(framePath => {
-        if (fs.existsSync(framePath)) {
-          fs.unlinkSync(framePath);
-        }
-      });
-      
-      if (fs.existsSync(outputPath)) {
-        fs.unlinkSync(outputPath);
-      }
-      
-      // 임시 디렉토리 삭제
-      if (fs.existsSync(tempDir)) {
-        fs.rmSync(tempDir, { recursive: true });
-      }
-
-      this.logger.log(`✅ FFmpeg 영상 병합 완료: ${frames.length}개 프레임 -> ${videoBuffer.length} bytes`);
-      return videoBuffer;
-
-    } catch (error) {
-      this.logger.error(`❌ FFmpeg 영상 병합 실패: ${error}`);
-      
-      // 에러 발생 시 임시 파일들 정리
-      try {
-        if (fs.existsSync(tempDir)) {
-          fs.rmSync(tempDir, { recursive: true });
-        }
-        if (fs.existsSync(outputPath)) {
-          fs.unlinkSync(outputPath);
-        }
-      } catch (cleanupError) {
-        this.logger.error(`임시 파일 정리 실패: ${cleanupError}`);
-      }
-      
-      throw error;
-    }
-  }
-
-  private async mergeAudioFrames(frames: AudioFrameData[]): Promise<Buffer> {
-    this.logger.log(`🎵 ${frames.length}개 음성 프레임을 단순 연결로 병합 시작...`);
-    
-    if (frames.length === 0) {
-      throw new Error('병합할 음성 프레임이 없습니다');
-    }
-
-    try {
-      // 모든 음성 프레임을 단순히 연결
-      const audioBuffers = frames.map(frame => frame.audioBuffer);
-      const combinedBuffer = Buffer.concat(audioBuffers);
-      
-      this.logger.log(`✅ 음성 병합 완료: ${frames.length}개 프레임 -> ${combinedBuffer.length} bytes`);
-      return combinedBuffer;
-
-    } catch (error) {
-      this.logger.error(`❌ 음성 병합 실패: ${error}`);
-      throw error;
-    }
-  }
+  // FFmpeg 병합과 음성 병합은 video-processing.processor.ts로 이동됨
 
   // 영상 프레임 처리
   async processVideoFrame(frameDto: VideoFrameDto): Promise<void> {

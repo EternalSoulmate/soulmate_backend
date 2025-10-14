@@ -1,4 +1,5 @@
 import { Module } from "@nestjs/common";
+import { BullModule } from "@nestjs/bull";
 import { DatabaseModule } from "./common/databases/database.module";
 import { FiltersModule } from "./common/filters/filters.module";
 import { AuthModule } from "./auth/auth.module";
@@ -16,6 +17,14 @@ import { VideoSocketModule } from "./socket/video/video.module";
   imports: [
     ConfigModule.forRoot({
       load: [emailConfig],
+    }),
+    // Bull Queue Redis 연결
+    BullModule.forRoot({
+      redis: {
+        host: process.env.REDIS_HOST || 'localhost',
+        port: parseInt(process.env.REDIS_PORT) || 6379,
+        password: process.env.REDIS_PASSWORD,
+      },
     }),
     DatabaseModule,
     FiltersModule,

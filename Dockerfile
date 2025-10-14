@@ -3,8 +3,8 @@ FROM node:20-alpine AS development
 
 WORKDIR /usr/src/app
 
-# 빌드 도구 설치
-RUN apk add --no-cache python3 make g++ git curl
+# 빌드 도구 및 FFmpeg 설치
+RUN apk add --no-cache python3 make g++ git curl ffmpeg
 
 # 패키지 설치
 COPY package*.json ./
