@@ -71,15 +71,23 @@ export interface VideoStreamConfig {
   maxDuration?: number; // 초 단위
 }
 
-// AI 서버 응답 데이터
+// 감정 점수
+export interface EmotionScore {
+  type: string;
+  score: number;
+}
+
+// Lambda AI 서버가 반환하는 원본 데이터 (emotions와 timestamp만)
+export interface LambdaAIResponse {
+  emotions: EmotionScore[];
+  timestamp: string;
+}
+
+// 우리가 사용하는 최종 AI 응답 데이터 (우리가 보낸 정보 + AI 분석 결과)
 export interface AIVideoResponse {
   frameId: string;
   sessionId: string;
-  analysis: {
-    emotions?: string[];
-    objects?: string[];
-    faces?: number;
-    confidence: number;
-  };
-  timestamp: number;
+  frameUrl: string; // S3 URL 확인용
+  emotions: EmotionScore[];
+  timestamp: string;
 }

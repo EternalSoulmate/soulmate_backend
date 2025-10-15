@@ -14,8 +14,10 @@ export class VideoHandler {
       const aiResponse = await this.videoService.sendFrameToAI(sessionId, frameId);
       
       // AI 응답을 기반으로 추가 처리 로직
-      if (aiResponse.analysis.confidence > 0.8) {
-        this.logger.log(`높은 신뢰도 AI 분석 결과: ${JSON.stringify(aiResponse.analysis)}`);
+      // emotions[0]이 가장 높은 score (Lambda에서 정렬되어 옴)
+      const topEmotion = aiResponse.emotions[0];
+      if (topEmotion && topEmotion.score > 0.8) {
+        this.logger.log(`높은 신뢰도 AI 분석 결과 (${topEmotion.type}: ${(topEmotion.score * 100).toFixed(1)}%)`);
       }
 
       return aiResponse;

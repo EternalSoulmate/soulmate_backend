@@ -101,6 +101,45 @@ export class VideoS3Service {
     }
   }
 
+  // 개별 프레임을 S3에 업로드 (AI 분석용)
+  async uploadFrameForAnalysis(
+    sessionId: string,
+    frameId: string,
+    frameBuffer: Buffer,
+    timestamp: number
+  ): Promise<string> {
+    try {
+      const fileName = `frame_${frameId}_${timestamp}.jpg`;
+      const key = `video/${sessionId}/frames/${fileName}`;
+
+      this.logger.log(`AI 분석용 프레임 업로드 시작: ${sessionId}/${frameId}`);
+
+      const command = new PutObjectCommand({
+        Bucket: this.bucketName,
+        Key: key,
+        Body: frameBuffer,
+        ContentType: 'image/jpeg',
+        Metadata: {
+          sessionId: sessionId,
+          frameId: frameId,
+          timestamp: timestamp.toString(),
+          purpose: 'ai-analysis',
+        },
+      });
+
+      await this.s3Client.send(command);
+
+      const frameUrl = `https://${this.bucketName}.s3.${process.env.AWS_REGION}.amazonaws.com/${key}`;
+      
+      this.logger.log(`AI 분석용 프레임 업로드 성공: ${frameId} -> ${frameUrl}`);
+      return frameUrl;
+
+    } catch (error) {
+      this.logger.error(`프레임 S3 업로드 실패: ${error}`);
+      throw error;
+    }
+  }
+
   // 세션별 비디오 폴더 정리
   async cleanupSessionFrames(sessionId: string): Promise<void> {
     try {

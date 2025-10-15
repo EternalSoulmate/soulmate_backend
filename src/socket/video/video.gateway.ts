@@ -120,14 +120,23 @@ export class VideoGateway implements OnGatewayConnection, OnGatewayDisconnect {
         timestamp: frameDto.timestamp
       });
 
-      // AI 처리가 필요한 경우
-      if (frameDto.sequenceNumber % 10 === 0) { // 10프레임마다 AI 분석
+      // AI 처리가 필요한 경우 (무료 쿼터 고려해서 30프레임마다로 변경)
+      if (frameDto.sequenceNumber % 30 === 0) { // 30프레임마다 AI 분석 (약 3초마다)
         const aiResponse = await this.videoService.sendFrameToAI(
           frameDto.sessionId, 
           frameDto.frameId
         );
         
+        // 감정 분석 결과 전송
         client.emit('ai-analysis-result', aiResponse);
+        
+        // 실시간 일기 생성 및 전송
+        const realtimeDiary = await this.videoService.generateRealtimeDiaryFromEmotion(
+          frameDto.sessionId,
+          aiResponse.emotions
+        );
+        
+        client.emit('realtime-diary', realtimeDiary);
       }
 
     } catch (error) {

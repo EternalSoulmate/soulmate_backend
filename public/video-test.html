@@ -111,6 +111,65 @@
             color: #666;
             margin-top: 5px;
         }
+        .diary-section {
+            background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+            padding: 20px;
+            border-radius: 12px;
+            margin: 20px 0;
+            color: white;
+            box-shadow: 0 4px 15px rgba(102, 126, 234, 0.4);
+        }
+        .diary-content {
+            background: rgba(255, 255, 255, 0.95);
+            color: #333;
+            padding: 20px;
+            border-radius: 8px;
+            margin-top: 15px;
+            box-shadow: 0 2px 8px rgba(0, 0, 0, 0.1);
+        }
+        .diary-text {
+            font-size: 16px;
+            line-height: 1.6;
+            margin-bottom: 15px;
+            padding: 15px;
+            background: #f8f9fa;
+            border-radius: 6px;
+            border-left: 4px solid #667eea;
+        }
+        .diary-advice {
+            font-size: 14px;
+            color: #764ba2;
+            font-style: italic;
+            padding: 10px;
+            background: #fff3cd;
+            border-radius: 6px;
+            margin-top: 10px;
+        }
+        .diary-emotions {
+            display: flex;
+            gap: 10px;
+            flex-wrap: wrap;
+            margin-top: 10px;
+        }
+        .emotion-tag {
+            background: #667eea;
+            color: white;
+            padding: 5px 12px;
+            border-radius: 15px;
+            font-size: 12px;
+            font-weight: bold;
+        }
+        .diary-timestamp {
+            font-size: 12px;
+            color: rgba(255, 255, 255, 0.8);
+            margin-top: 10px;
+        }
+        .no-diary {
+            text-align: center;
+            padding: 30px;
+            color: rgba(255, 255, 255, 0.7);
+            font-style: italic;
+        }
     </style>
 </head>
 <body>
@@ -147,6 +206,15 @@
             <div class="stat-card">
                 <div id="streamDuration" class="stat-value">0s</div>
                 <div class="stat-label">스트림 시간</div>
+            </div>
+        </div>
+
+        <!-- 🆕 실시간 일기 섹션 -->
+        <div class="diary-section">
+            <h3>📝 실시간 AI 일기</h3>
+            <div class="diary-timestamp" id="diaryTimestamp">대기 중...</div>
+            <div id="diaryContent" class="diary-content">
+                <div class="no-diary">영상 스트림을 시작하면 AI가 실시간으로 일기를 작성합니다 ✨</div>
             </div>
         </div>
         
@@ -248,6 +316,53 @@
             }
         }
 
+        // 🆕 실시간 일기 표시 업데이트
+        function updateDiaryDisplay(diary) {
+            const diaryContentDiv = document.getElementById('diaryContent');
+            const diaryTimestampDiv = document.getElementById('diaryTimestamp');
+            
+            // 타임스탬프 업데이트
+            const now = new Date();
+            diaryTimestampDiv.textContent = `마지막 업데이트: ${now.toLocaleTimeString()}`;
+            
+            // 감정 타입 이모지 매핑
+            const emotionEmojis = {
+                1: '😊 행복',
+                2: '😲 놀람',
+                3: '😠 화남',
+                4: '😢 슬픔',
+                5: '🤢 혐오',
+                6: '😡 증오',
+                7: '😰 두려움'
+            };
+            
+            // 일기 내용 HTML 생성
+            let html = `
+                <div class="diary-text">
+                    ${diary.todayDiary}
+                </div>
+            `;
+            
+            if (diary.advice) {
+                html += `
+                    <div class="diary-advice">
+                        💡 ${diary.advice}
+                    </div>
+                `;
+            }
+            
+            if (diary.emotionData && diary.emotionData.length > 0) {
+                html += `<div class="diary-emotions">`;
+                diary.emotionData.forEach(emotion => {
+                    const emotionLabel = emotionEmojis[emotion.emotion] || `감정 ${emotion.emotion}`;
+                    html += `<span class="emotion-tag">${emotionLabel}</span>`;
+                });
+                html += `</div>`;
+            }
+            
+            diaryContentDiv.innerHTML = html;
+        }
+
         // 서버 연결
         connectBtn.addEventListener('click', () => {
             if (socket && socket.connected) {
@@ -259,7 +374,7 @@
             
             // Socket.IO 연결 (video 네임스페이스)
             socket = io('http://localhost:3000/video', {
-                transports: ['websocket', 'polling']
+                transports: ['websocket', 'polling'],
             });
             
             socket.on('connect', () => {
@@ -314,8 +429,14 @@
             socket.on('ai-analysis-result', (data) => {
                 stats.aiAnalysis++;
                 updateStats();
-                const emotions = data.analysis.emotions?.join(', ') || '없음';
-                addLog(`🤖 AI 분석: 감정=[${emotions}], 신뢰도=${data.analysis.confidence}`, 'success');
+                const emotions = data.emotions?.map(e => `${e.type}(${(e.score * 100).toFixed(0)}%)`).join(', ') || '없음';
+                addLog(`🤖 AI 분석: 감정=[${emotions}]`, 'success');
+            });
+
+            // 🆕 실시간 일기 이벤트 리스너
+            socket.on('realtime-diary', (diary) => {
+                addLog(`📝 실시간 일기 수신: ${diary.todayDiary.substring(0, 30)}...`, 'success');
+                updateDiaryDisplay(diary);
             });
 
             socket.on('video-stream-error', (data) => {
@@ -355,7 +476,7 @@
                 // 스트림 시작 요청
                 socket.emit('start-video-stream', {
                     sessionId: sessionId,
-                    userId: 'test_user_' + Date.now(),
+                    userId: '6a264847-588f-4dbf-9aaa-a8550a67f2fa', // 실제 UUID 사용
                     quality: {
                         width: 640,
                         height: 480,
@@ -498,7 +619,7 @@
             if (socket && sessionId) {
                 socket.emit('stop-video-stream', {
                     sessionId: sessionId,
-                    userId: 'test_user',
+                    userId: '6a264847-588f-4dbf-9aaa-a8550a67f2fa', // 실제 UUID 사용
                     reason: '사용자 요청'
                 });
             }
@@ -515,6 +636,10 @@
             stats = { framesSent: 0, audioFramesSent: 0, framesReceived: 0, aiAnalysis: 0 };
             updateStats();
             document.getElementById('streamDuration').textContent = '0s';
+
+            // 🆕 일기 섹션 초기화
+            document.getElementById('diaryContent').innerHTML = '<div class="no-diary">영상 스트림을 시작하면 AI가 실시간으로 일기를 작성합니다 ✨</div>';
+            document.getElementById('diaryTimestamp').textContent = '대기 중...';
         });
 
         // 상태 확인

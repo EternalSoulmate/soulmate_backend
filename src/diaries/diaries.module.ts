@@ -16,5 +16,6 @@ import { ConfigModule } from "@nestjs/config";
   ],
   controllers: [DiariesController],
   providers: [DiariesService, DiariesRepository],
+  exports: [DiariesService], // VideoService에서 사용할 수 있도록 export
 })
 export class DiariesModule {}
