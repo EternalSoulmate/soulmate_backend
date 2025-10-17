@@ -17,7 +17,7 @@ export class AuthGuard implements CanActivate {
   ) {
     // 환경 설정에서 값을 가져오거나 기본값 사용 (중복 코드 제거)
     this.rateLimitEnabled = this.getConfigValue('RATE_LIMIT_ENABLED', true);
-    this.limit = this.getConfigValue('AUTH_RATE_LIMIT', 5); // redis 사용 예정
+    this.limit = this.getConfigValue('AUTH_RATE_LIMIT', Number(process.env.RATE_LIMIT_ENABLED)); // redis 사용 예정
     this.ttl = this.getConfigValue('AUTH_RATE_TTL', 60000);
     
     // 만료된 레코드 정리를 위한 인터벌 설정

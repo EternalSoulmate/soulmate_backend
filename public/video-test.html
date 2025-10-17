@@ -373,7 +373,7 @@
             addLog('서버 연결 시도 중...', 'info');
             
             // Socket.IO 연결 (video 네임스페이스)
-            socket = io('http://localhost:3000/video', {
+            socket = io('https://soulmate.kro.kr/video', {
                 transports: ['websocket', 'polling'],
             });
             
