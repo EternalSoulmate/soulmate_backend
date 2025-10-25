@@ -51,7 +51,7 @@ export class LLMService {
       
       this.lastApiCallTime = Date.now();
       
-      const modelName = config?.model || 'gemini-pro'; // 가장 안정적인 무료 모델
+      const modelName = config?.model || 'gemini-1.5-flash'; // 가장 안정적인 무료 모델
       const model = this.genAI.getGenerativeModel({ model: modelName });
 
       this.logger.log(`🤖 Gemini API 호출 시작: ${modelName}`);
@@ -93,7 +93,7 @@ export class LLMService {
       
       this.lastApiCallTime = Date.now();
       
-      const modelName = config?.model || 'gemini-pro'; // 가장 안정적인 무료 모델
+      const modelName = config?.model || 'gemini-1.5-flash'; // 가장 안정적인 무료 모델
       const model = this.genAI.getGenerativeModel({ model: modelName });
 
       // 이전 대화 내역 가져오기

@@ -19,7 +19,7 @@ import {
   AudioFrameDto
 } from './dto/video.dto';
 import { VideoS3Service } from '../../common/databases/s3/video-s3.service';
-import { LambdaClient, InvokeCommand } from '@aws-sdk/client-lambda';
+import axios from 'axios';
 import { LLMService } from '../llm/llm.service';
 import { DiariesService } from '../../diaries/diaries.service';
 
@@ -34,7 +34,7 @@ export class VideoService {
   private audioSegmentIntervals = new Map<string, NodeJS.Timeout>();
   private segmentCounters = new Map<string, number>();
   private audioSegmentCounters = new Map<string, number>();
-  private lambdaClient: LambdaClient;
+  private lambdaClient: any; // LambdaClient 대신 axios 사용
   private sessionEmotions = new Map<string, AIVideoResponse[]>(); // 세션별 감정 데이터 저장
   private sessionDiaries = new Map<string, any>(); // 세션별 실시간 일기 저장
 
@@ -44,13 +44,13 @@ export class VideoService {
     private readonly diariesService: DiariesService,
     @InjectQueue('video-processing') private readonly videoQueue: Queue,
   ) {
-    this.lambdaClient = new LambdaClient({
-      region: 'ap-northeast-2',
-      credentials: {
-        accessKeyId: process.env.AWS_ACCESS_KEY_ID,
-        secretAccessKey: process.env.AWS_SECRET_ACCESS_KEY,
-      },
-    });
+    // this.lambdaClient = new LambdaClient({ // LambdaClient 대신 axios 사용
+    //   region: 'ap-northeast-2',
+    //   credentials: {
+    //     accessKeyId: process.env.AWS_ACCESS_KEY_ID,
+    //     secretAccessKey: process.env.AWS_SECRET_ACCESS_KEY,
+    //   },
+    // });
   }
 
   // 영상+음성 스트림 시작
@@ -347,7 +347,7 @@ export class VideoService {
     timestamp: number
   ): Promise<AIVideoResponse> {
     // 🧪 테스트 모드: 임시 응답 데이터 (Lambda 완성 전까지 사용)
-    const USE_MOCK_DATA = true; // ✅ Lambda 완성되면 false로 변경
+    const USE_MOCK_DATA = false; // ✅ Lambda 완성되면 false로 변경
     
     if (USE_MOCK_DATA) {
       this.logger.log(`🧪 테스트 모드: Mock 데이터 사용 (${frameId})`);
@@ -377,59 +377,50 @@ export class VideoService {
       return mockResponse;
     }
 
-    // 🚀 실제 Lambda 호출
-    const payload = {
-      frameId,
-      sessionId,
-      frameUrl, // S3 URL 전송
-      timestamp,
+    // 🚀 실제 API Gateway 호출
+    const API_GATEWAY_URL = 'https://i8o8udksg2.execute-api.ap-northeast-2.amazonaws.com/soulmate/soulmate-processor'; // API Gateway 엔드포인트
+
+    const requestBody = {
+      videoURL: frameUrl, // S3 URL을 videoURL 필드로 전송
     };
 
-    const command = new InvokeCommand({
-      FunctionName: 'arn:aws:lambda:ap-northeast-2:438465123175:function:python',
-      InvocationType: 'RequestResponse',
-      Payload: JSON.stringify(payload),
-    });
+    this.logger.log(`🤖 API Gateway 호출 시작: ${frameId} (URL: ${API_GATEWAY_URL}, videoURL: ${frameUrl})`);
 
-    this.logger.log(`🤖 Lambda 호출 시작: ${frameId} (URL: ${frameUrl})`);
-    
-    const response = await this.lambdaClient.send(command);
-    const responsePayload = JSON.parse(
-      new TextDecoder().decode(response.Payload)
-    );
+    try {
+      const apiResponse = await axios.post(API_GATEWAY_URL, requestBody);
+      const responsePayload = apiResponse.data;
 
-    // ✅ Lambda 원본 응답 로그 출력 (디버깅용)
-    this.logger.log(`📥 Lambda 원본 응답: ${JSON.stringify(responsePayload)}`);
+      this.logger.log(`📥 API Gateway 원본 응답: ${JSON.stringify(responsePayload)}`);
 
-    // Lambda 응답 파싱 (AI는 emotions와 timestamp만 반환)
-    let lambdaResponse: LambdaAIResponse;
-    if (responsePayload.statusCode === 200 && responsePayload.body) {
-      lambdaResponse = typeof responsePayload.body === 'string'
-        ? JSON.parse(responsePayload.body)
-        : responsePayload.body;
-    } else {
-      lambdaResponse = responsePayload;
+      // AI 응답 파싱 (emotions와 timestamp만 반환)
+      const emotions = responsePayload.emotions && Array.isArray(responsePayload.emotions)
+        ? responsePayload.emotions
+        : [{ type: 'neutral', score: 1.0 }];
+
+      const aiResponse: AIVideoResponse = {
+        frameId,        // 우리가 보낸 값 사용
+        sessionId,      // 우리가 보낸 값 사용
+        frameUrl,       // 우리가 보낸 값 사용
+        emotions,       // AI 분석 결과 (안전하게 처리)
+        timestamp: responsePayload.timestamp ? responsePayload.timestamp : new Date().toISOString(),
+      };
+
+      const emotionTypes = aiResponse.emotions.map(e => `${e.type}(${(e.score * 100).toFixed(0)}%)`).join(', ');
+      this.logger.log(`✅ API Gateway 분석 완료: ${frameId} - 감정: ${emotionTypes}`);
+      return aiResponse;
+    } catch (error) {
+      this.logger.error(`API Gateway 호출 실패: ${error}`);
+      
+      // 에러 시 기본값 반환
+      const defaultResponse: AIVideoResponse = {
+        frameId,
+        sessionId,
+        frameUrl: '', // 에러로 인해 URL 없음
+        emotions: [{ type: 'neutral', score: 1.0 }],
+        timestamp: new Date().toISOString(),
+      };
+      return defaultResponse;
     }
-
-    this.logger.log(`📥 Lambda 파싱된 응답: ${JSON.stringify(lambdaResponse)}`);
-
-    // 응답 형식 변환 (우리가 보낸 값 + AI 분석 결과)
-    // emotions가 없으면 기본값 사용
-    const emotions = lambdaResponse.emotions && Array.isArray(lambdaResponse.emotions) 
-      ? lambdaResponse.emotions 
-      : [{ type: 'neutral', score: 1.0 }];
-
-    const aiResponse: AIVideoResponse = {
-      frameId,        // 우리가 보낸 값 사용
-      sessionId,      // 우리가 보낸 값 사용
-      frameUrl,       // 우리가 보낸 값 사용
-      emotions,       // AI 분석 결과 (안전하게 처리)
-      timestamp: lambdaResponse.timestamp ? lambdaResponse.timestamp : new Date().toISOString(),
-    };
-
-    const emotionTypes = aiResponse.emotions.map(e => `${e.type}(${(e.score * 100).toFixed(0)}%)`).join(', ');
-    this.logger.log(`✅ Lambda 분석 완료: ${frameId} - 감정: ${emotionTypes}`);
-    return aiResponse;
   }
 
   // 감정 데이터 저장
@@ -449,52 +440,58 @@ export class VideoService {
   async stopVideoStream(stopStreamDto: StopVideoStreamDto): Promise<void> {
     const { sessionId, reason } = stopStreamDto;
 
-    if (this.activeStreams.has(sessionId)) {
-      // 영상 세그먼트 업로드 인터벌 중지
-      const segmentInterval = this.videoSegmentIntervals.get(sessionId);
-      if (segmentInterval) {
-        clearInterval(segmentInterval);
-        this.videoSegmentIntervals.delete(sessionId);
-        this.logger.log(`영상 세그먼트 업로드 스케줄 중지: ${sessionId}`);
-      }
-
-      // 음성 세그먼트 업로드 인터벌 중지
-      const audioSegmentInterval = this.audioSegmentIntervals.get(sessionId);
-      if (audioSegmentInterval) {
-        clearInterval(audioSegmentInterval);
-        this.audioSegmentIntervals.delete(sessionId);
-        this.logger.log(`음성 세그먼트 업로드 스케줄 중지: ${sessionId}`);
-      }
-
-      // 마지막 세그먼트들 생성 및 업로드
-      await this.createAndUploadVideoSegment(sessionId);
-      await this.createAndUploadAudioSegment(sessionId);
-
-      // 🎯 최종 일기 생성 (세션 종료 시)
-      try {
-        const finalDiary = await this.generateAndSaveFinalDiary(sessionId);
-        if (finalDiary) {
-          this.logger.log(`📖 최종 일기가 생성되었습니다: ${sessionId}`);
-          // TODO: Gateway를 통해 프론트에 최종 일기 전송
-          // this.server.to(sessionId).emit('final-diary', finalDiary);
-        }
-      } catch (error) {
-        this.logger.error(`최종 일기 생성 중 오류 발생: ${error}`);
-      }
-
-      // 세션 정리
-      this.activeStreams.delete(sessionId);
-      this.frameBuffer.delete(sessionId);
-      this.audioBuffer.delete(sessionId);
-      this.segmentCounters.delete(sessionId);
-      this.audioSegmentCounters.delete(sessionId);
-      
-      // S3 세션 폴더 정리 (선택사항)
-      await this.videoS3Service.cleanupSessionFrames(sessionId);
-      
-      const stopReason = reason ? reason : '사용자 요청';
-      this.logger.log(`영상+음성 스트림 중지: ${sessionId} (이유: ${stopReason})`);
+    if (!this.activeStreams.has(sessionId)) {
+      this.logger.debug(`비활성 스트림 또는 이미 처리된 세션: ${sessionId}`);
+      return;
     }
+
+    // 세션을 즉시 비활성 상태로 표시하여 다른 중복 호출 방지
+    const metadata = this.activeStreams.get(sessionId);
+    this.activeStreams.delete(sessionId); // 여기서 세션 삭제
+
+    // 영상 세그먼트 업로드 인터벌 중지
+    const segmentInterval = this.videoSegmentIntervals.get(sessionId);
+    if (segmentInterval) {
+      clearInterval(segmentInterval);
+      this.videoSegmentIntervals.delete(sessionId);
+      this.logger.log(`영상 세그먼트 업로드 스케줄 중지: ${sessionId}`);
+    }
+
+    // 음성 세그먼트 업로드 인터벌 중지
+    const audioSegmentInterval = this.audioSegmentIntervals.get(sessionId);
+    if (audioSegmentInterval) {
+      clearInterval(audioSegmentInterval);
+      this.audioSegmentIntervals.delete(sessionId);
+      this.logger.log(`음성 세그먼트 업로드 스케줄 중지: ${sessionId}`);
+    }
+
+    // 마지막 세그먼트들 생성 및 업로드
+    await this.createAndUploadVideoSegment(sessionId);
+    await this.createAndUploadAudioSegment(sessionId);
+
+    // 🎯 최종 일기 생성 (세션 종료 시) - 이제 세션이 activeStreams에서 삭제되었으므로 중복 호출 방지
+    try {
+      const finalDiary = await this.generateAndSaveFinalDiary(sessionId);
+      if (finalDiary) {
+        this.logger.log(`📖 최종 일기가 생성되었습니다: ${sessionId}`);
+        // TODO: Gateway를 통해 프론트에 최종 일기 전송
+        // this.server.to(sessionId).emit('final-diary', finalDiary);
+      }
+    } catch (error) {
+      this.logger.error(`최종 일기 생성 중 오류 발생: ${error}`);
+    }
+
+    // 나머지 세션 정리 (activeStreams는 이미 위에서 삭제됨)
+    this.frameBuffer.delete(sessionId);
+    this.audioBuffer.delete(sessionId);
+    this.segmentCounters.delete(sessionId);
+    this.audioSegmentCounters.delete(sessionId);
+    
+    // S3 세션 폴더 정리 (선택사항)
+    await this.videoS3Service.cleanupSessionFrames(sessionId);
+    
+    const stopReason = reason ? reason : '사용자 요청';
+    this.logger.log(`영상+음성 스트림 중지: ${sessionId} (이유: ${stopReason})`);
   }
 
   // 수동으로 현재 세그먼트 S3에 업로드
