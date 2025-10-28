@@ -10,11 +10,10 @@ export class AuthRepository implements IAuthRepository {
     @InjectRepository(User) private userRepository: Repository<User>
   ) {}
   
-  async findUserbyEmail(email: string): Promise<User> {// 여기서 비밀번호만 보내주면 될지 아니면 그냥 전체를 넘기면 될지 고민
+  async findUserbyEmail(email: string): Promise<User> {
     return await this.userRepository.findOneOrFail({ where: { email } });
   }
 
   async saveRefreshToken(userId: string, refreshToken: string): Promise<void> {
-    // 리프레시 토큰 저장
   }
 }

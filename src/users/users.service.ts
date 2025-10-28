@@ -65,7 +65,6 @@ export class UsersService {
 
     const createdUser = await this.transactionManager.runInTransaction(
       async (entityManager) => {
-        //const userImageUrl = await this.s3Connection.saveUserImage(userImage);
         const userImageUrl = "https://defaultImage.png";
         const userEntity: CreatingUserDto = {
           email: userDto.email,
@@ -163,12 +162,10 @@ export class UsersService {
       throw new NotFoundException("유저를 찾을 수 없습니다.");
     }
 
-    // 비밀번호 변경이 있는 경우 해싱 처리
     if (updateData.password) {
       updateData.password = await this.hashPassword(updateData.password);
     }
 
-    // 변경된 필드만 업데이트
     const updatedUser = await this.usersRepository.updateUser(id, updateData);
 
     return {

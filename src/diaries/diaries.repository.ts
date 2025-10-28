@@ -51,7 +51,6 @@ export class DiariesRepository {
     });
     return diary;
   }
-  // 동시에 만들어지는 문제 발견
   async findTodaysDiary(userId: string): Promise<Diary> {
     const today = new Date();
     const startOfDay = new Date(

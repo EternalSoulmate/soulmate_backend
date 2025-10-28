@@ -24,12 +24,12 @@ export class VideoS3Service {
     segmentNumber: number,
     startTimestamp: number,
     endTimestamp: number,
-    format: string = 'webm' // format 매개변수 추가 (기본값 webm)
+    format: string = 'webm'
   ): Promise<string> {
     try {
       this.logger.debug(`영상 세그먼트 업로드 시작: ${sessionId} 세그먼트 ${segmentNumber} -> ${startTimestamp} ~ ${endTimestamp}`);
       
-      const fileName = `segment_${segmentNumber}_${startTimestamp}_${endTimestamp}.${format}`; // 포맷 적용
+      const fileName = `segment_${segmentNumber}_${startTimestamp}_${endTimestamp}.${format}`;
       const key = `video/${sessionId}/segments/${fileName}`;
 
       this.logger.debug(`📁 S3 키: ${key}, 파일 크기: ${videoBuffer.length} bytes`);
@@ -38,13 +38,13 @@ export class VideoS3Service {
         Bucket: this.bucketName,
         Key: key,
         Body: videoBuffer,
-        ContentType: `video/${format}`, // 포맷에 따라 ContentType 설정
+        ContentType: `video/${format}`,
         Metadata: {
           sessionId: sessionId,
           segmentNumber: segmentNumber.toString(),
           startTimestamp: startTimestamp.toString(),
           endTimestamp: endTimestamp.toString(),
-          duration: ((endTimestamp - startTimestamp) / 1000).toString(), // 초 단위
+          duration: ((endTimestamp - startTimestamp) / 1000).toString(),
         },
       });
 
@@ -61,7 +61,6 @@ export class VideoS3Service {
     }
   }
 
-  // 개별 프레임을 S3에 업로드 (AI 분석용)
   async uploadFrameForAnalysis(
     sessionId: string,
     frameId: string,
@@ -100,10 +99,8 @@ export class VideoS3Service {
     }
   }
 
-  // 세션별 비디오 폴더 정리
   async cleanupSessionFrames(sessionId: string): Promise<void> {
     try {
-      // 실제 구현 시에는 ListObjects와 DeleteObjects를 사용
       this.logger.debug(`세션 ${sessionId}의 프레임 정리 완료`);
     } catch (error) {
       this.logger.error(`세션 정리 실패: ${error}`);

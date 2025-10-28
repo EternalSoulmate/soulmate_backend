@@ -35,7 +35,7 @@ export class Diary extends BaseEntity {
   date: Date;
 
   @Column("json")
-  emotionData: EmotionData[]; //0:초반, 1:중반, 2:말미
+  emotionData: EmotionData[];
 
   @Column()
   todayDiary: string;
@@ -58,7 +58,6 @@ export class Diary extends BaseEntity {
   @Column({ nullable: true })
   beforeId: number;
 
-  // userId 컬럼과 연결
   @ManyToOne(() => User)
   user: User;
 

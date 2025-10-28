@@ -22,15 +22,12 @@ import { Response } from "express";
 export class AuthController {
   constructor(private readonly authService: AuthService) {}
 
-  // provider를 받지 말고 자체적으로 알아서 처리하는 방식으로 하는게 좋아보임 - 수정 -
   @Post("login")
   @authSwagger.login()
   login(@Body() loginInfo: LoginDto): Promise<TokenInfo> {
     return this.authService.login(loginInfo);
   }
 
-  //https://kauth.kakao.com/oauth/authorize?client_id=2b8a6640e5ad00e2b8143dd8deb5520b&redirect_uri=http://localhost:3000/social-auth/kakao/callback&response_type=code
-  // 소셜 로그인 콜백 처리 (코드 값만 반환)// 테스트용 라우터
   @Get("/social-auth/:provider/callback")
   @authSwagger.socialCallback()
   handleSocialCallback(
@@ -38,7 +35,6 @@ export class AuthController {
     @Query("code") code: string,
     @Res() res: Response
   ) {
-    // 토큰 생성 로직 없이 코드 값만 반환
     return res.json({
       provider,
       code,

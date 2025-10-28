@@ -294,13 +294,12 @@
         // 로그 함수
         function addLog(message, type = 'info') {
             const timestamp = new Date().toLocaleTimeString();
-            // ❗️ [수정] 'debug' 색상 추가 (하늘색)
             const colors = {
                 info: '#00ff00',
                 error: '#ff4444',
                 warning: '#ffaa00',
                 success: '#44ff44',
-                debug: '#00ffff' // 안 보이던 'debug' 로그 색상 추가
+                debug: '#00ffff'
             };
             logDiv.innerHTML += `<span style="color: ${colors[type] || colors.info}">[${timestamp}] ${message}</span><br>`;
             logDiv.scrollTop = logDiv.scrollHeight;
@@ -382,7 +381,7 @@
             addLog('서버 연결 시도 중...', 'info');
             
             // Socket.IO 연결 (video 네임스페이스)
-            socket = io('http://localhost:3000/video', {
+            socket = io('https://soulmate.kro.kr/video', {
                 transports: ['websocket', 'polling'],
             });
             

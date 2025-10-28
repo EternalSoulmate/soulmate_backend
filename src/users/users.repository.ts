@@ -13,7 +13,6 @@ import { Repository } from "typeorm";
 @Injectable()
 export class UsersRepository {
   constructor(
-    // 단순 유저 정보 접근, 저장, 조회 -> Repository함수 사용
     @InjectRepository(User)
     private userRepository: Repository<User>,
     @InjectRepository(LocalAuth)
@@ -24,18 +23,15 @@ export class UsersRepository {
     private readonly s3Connection: S3Connection
   ) {}
 
-  // 유저id로 유저 조회
   async findUserById(id: string): Promise<User> {
     const user = await this.userRepository.findOne({ where: { id } });
     return user;
   }
-  // 유저 이메일로 유저 조회
   async findUserByEmail(email: string): Promise<User> {
     const user = await this.userRepository.findOne({ where: { email } });
     return user;
   }
 
-  // 유저 생성
   async createUser(user: CreatingUserDto): Promise<User> {
     const createdUser = this.userRepository.create(user);
     return this.userRepository.save(createdUser);
@@ -97,7 +93,7 @@ export class UsersRepository {
   async findUserByEmailWithDeleted(email: string): Promise<User> {
     return this.userRepository.findOne({
       where: { email },
-      withDeleted: true, // 삭제된 사용자도 포함
+      withDeleted: true,
     });
   }
 

@@ -4,7 +4,6 @@ import { LoginDto, TokenInfo } from '../dto/login.dto';
 import { RefreshTokenDto } from '../dto/refresh.dto';
 import { ErrorResponseDto } from '../dto/common.dto';
 
-// 공통 응답 타입 정의
 const apiResponses = {
   success: (type: any, description = '성공') => 
     ApiResponse({ status: 200, description, type }),
@@ -12,24 +11,14 @@ const apiResponses = {
     ApiUnauthorizedResponse({ description, type: ErrorResponseDto })
 };
 
-// 인증 API Swagger 데코레이터 객체
 export const authSwagger = {
-  /**
-   * API 컨트롤러에 인증 관련 태그를 적용합니다.
-   */
   controller: () => ApiTags('Auth'),
 
-  /**
-   * API 엔드포인트에 Bearer 토큰 인증을 적용합니다.
-   */
   protected: () => applyDecorators(
     ApiBearerAuth('access-token'),
     apiResponses.unauthorized()
   ),
 
-  /**
-   * 소셜 로그인 API에 대한 Swagger 문서를 설정합니다.
-   */
   login: () => applyDecorators(
     ApiOperation({ 
       summary: '소셜 로그인 API', 
@@ -40,9 +29,6 @@ export const authSwagger = {
     apiResponses.unauthorized()
   ),
 
-  /**
-   * 소셜 로그인 콜백 API에 대한 Swagger 문서를 설정합니다.
-   */
   socialCallback: () => applyDecorators(
     ApiOperation({ 
       summary: '소셜 로그인 콜백 API', 
@@ -64,9 +50,6 @@ export const authSwagger = {
     apiResponses.success(Object, '소셜 로그인 인증 코드 반환 성공')
   ),
 
-  /**
-   * 토큰 갱신 API에 대한 Swagger 문서를 설정합니다.
-   */
   refresh: () => applyDecorators(
     ApiOperation({ 
       summary: '토큰 갱신 API', 
@@ -77,9 +60,6 @@ export const authSwagger = {
     apiResponses.unauthorized('유효하지 않은 토큰')
   ),
 
-  /**
-   * 로그아웃 API에 대한 Swagger 문서를 설정합니다.
-   */
   logout: () => applyDecorators(
     ApiOperation({
       summary: '로그아웃 API',
@@ -90,9 +70,6 @@ export const authSwagger = {
     apiResponses.success(Object, '로그아웃 성공')
   ),
 
-  /**
-   * 이메일 사용 가능 여부 확인 API에 대한 Swagger 문서를 설정합니다.
-   */
   checkEmail: () => applyDecorators(
     ApiOperation({
       summary: '이메일 사용 가능 여부 확인 API',

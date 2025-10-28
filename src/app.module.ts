@@ -18,7 +18,6 @@ import { VideoSocketModule } from "./socket/video/video.module";
     ConfigModule.forRoot({
       load: [emailConfig],
     }),
-    // Bull Queue Redis 연결
     BullModule.forRoot({
       redis: {
         host: process.env.REDIS_HOST || 'localhost',

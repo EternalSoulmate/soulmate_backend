@@ -38,7 +38,6 @@ export class DiariesService {
     month: number,
     date: number
   ): Promise<Diary> {
-    //const dateDto = await stringStartEndDateValidation(year, month, date);
     const diary = await this.diariesRepository.findDiariesByDate(
       userId,
       year,

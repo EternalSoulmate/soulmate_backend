@@ -52,7 +52,6 @@ export class AuthUserDto {
   providerId: string;
 }
 
-// Swagger 문서화용 사용자 정보 응답 DTO
 export class UserInfoResponseDto {
   @ApiProperty({
     description: '사용자 ID',
@@ -73,7 +72,6 @@ export class UserInfoResponseDto {
   email: string;
 }
 
-// 에러 응답 DTO
 export class ErrorResponseDto {
   @ApiProperty({
     description: 'HTTP 상태 코드',

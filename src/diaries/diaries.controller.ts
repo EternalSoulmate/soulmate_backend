@@ -36,13 +36,13 @@ export class DiariesController {
     return this.diariesService.getDiaryByUserId(user.id);
   }
 
-  @Get("month")// 감정 정보만 추출
+  @Get("month")
   @diariesSwagger.getDiaryByDate()
   async getDiaryByDate(
     @GetUser() user: User,
     @Query("year") year: string,
     @Query("month") month: string
-  ): Promise<{date: Date, emotionData: EmotionData[]}[]> {// 날짜 순서대로 줄거니까 일자 맞게 시작점 정해서 나열하면 됨 -> 날짜별로 null 값이 있어서 안 됨
+  ): Promise<{date: Date, emotionData: EmotionData[]}[]> {
     const yearNumber = parseInt(year);
     const monthNumber = parseInt(month);
     return this.diariesService.getDiaryByMonth(user.id, yearNumber, monthNumber);
@@ -60,12 +60,6 @@ export class DiariesController {
     const dateNumber = parseInt(date);
     return this.diariesService.getDiaryByDate(user.id, yearNumber, monthNumber, dateNumber);
   }
-
-  //@Get("year")
-  //@diariesSwagger.getDiaryByDateYear()
-  //async getDiaryByDateYear(): Promise<Diary[]> {
-  //  return this.diariesService.getDiaryByDateYear();
-  //}
 
   @Post()
   @diariesSwagger.createDiary()

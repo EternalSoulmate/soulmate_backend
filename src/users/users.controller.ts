@@ -36,7 +36,7 @@ export class UsersController {
     return this.usersService.findUserById(userId);
   }
 
-  @Get("email") // 재발급 용 이메일 인증 라우터
+  @Get("email")
   async sendEmailVerificationCode(
     @Query("email") email: string
   ): Promise<SendEmailVerificationCodeResDto> {
@@ -54,7 +54,6 @@ export class UsersController {
     });
   }
 
-  // - 실질적으로 어떻게 동작을 하는지 확인 해야됨
   @Post("social")
   async createSocialUser(
     @Body() user: CreateSocialUserReqDto,
@@ -66,7 +65,7 @@ export class UsersController {
     });
   }
 
-  @Post("email") // 이메일 인증 라우터
+  @Post("email")
   async verifyEmailVerificationCode(
     @Query("email") email: string,
     @Query("verificationCode") verificationCode: string

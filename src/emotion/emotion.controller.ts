@@ -11,7 +11,7 @@ import { AuthGuard } from "src/auth/common/auth.guard";
 export class EmotionController {
     constructor(private readonly emotionService: EmotionService) {}
 
-    @Get()// 날짜, 유저 아이디 받아서 그 해당하는 감정 정보 전달, 세부 정보도 저장해두기, 상세보기 하나 필요할듯 싶다
+    @Get()
     async getEmotions() {
         return this.emotionService.getEmotions();
     }

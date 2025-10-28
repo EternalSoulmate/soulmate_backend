@@ -26,7 +26,7 @@ export class UserSeeding {
       const user: CreateUserReqDto = {
         email: faker.internet.email(),
         name: faker.person.fullName(),
-        isVerified: false, // default false
+        isVerified: false,
       };
 
       try {

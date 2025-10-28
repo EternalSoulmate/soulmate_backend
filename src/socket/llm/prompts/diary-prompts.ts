@@ -2,7 +2,6 @@ import { EmotionType } from '../../../common/databases/postgre/entity/diary.enti
 import { LambdaEmotionType } from '../../video/type/video.types';
 
 export class DiaryPrompts {
-  // 감정 분석 프롬프트
   static getEmotionAnalysisPrompt(emotions: { type: string; score: number }[]): string {
     if (emotions.length === 0) {
       throw new Error('감정 데이터가 없습니다. LLM 감정 분석을 수행할 수 없습니다.');
@@ -19,7 +18,7 @@ ${emotionList}
 {
   "emotionSummary": [
     {
-      "emotion": 1, // ${EmotionType.HAPPY}:HAPPY, ${EmotionType.SURPRISED}:SURPRISED, ${EmotionType.ANGRY}:ANGRY, ${EmotionType.SAD}:SAD, ${EmotionType.DISGUSTED}:DISGUSTED, ${EmotionType.HATE}:HATE, ${EmotionType.FEAR}:FEAR
+      "emotion": 1,
       "summary": "감정에 대한 간단한 요약",
       "cause": "해당 감정의 원인 분석"
     }
@@ -30,7 +29,6 @@ ${emotionList}
 `;
   }
 
-  // 일기 생성 프롬프트
   static getDiaryGenerationPrompt(
     emotionData: { type: string; score: number }[],
     conversationTranscript?: string
@@ -68,11 +66,9 @@ ${conversationPart}
 `;
   }
 
-  // 맞춤형 프롬프트 (사용자 정의)
   static getCustomPrompt(template: string, variables: Record<string, any>): string {
     let prompt = template;
     
-    // 변수 치환 {{variable}} -> value
     Object.keys(variables).forEach(key => {
       const regex = new RegExp(`{{${key}}}`, 'g');
       prompt = prompt.replace(regex, variables[key]);
@@ -81,7 +77,6 @@ ${conversationPart}
     return prompt;
   }
 
-  // 감정별 조언 프롬프트
   static getAdvicePrompt(dominantEmotion: LambdaEmotionType): string {
     const emotionAdvice: Record<LambdaEmotionType, string> = {
       [LambdaEmotionType.HAPPINESS]: '기쁨을 느끼는 순간들을 소중히 간직하세요',
@@ -102,11 +97,10 @@ ${emotionAdvice[dominantEmotion] || '오늘 하루도 수고하셨습니다'}
 `;
   }
 
-  // 실시간 감정 응답 프롬프트 (영상 스트림 중) - 일기 형태 반환
   static getRealtimeEmotionResponsePrompt(emotions: { type: string; score: number }[]): string {
-    const topEmotion = emotions[0]; // 가장 높은 감정
+    const topEmotion = emotions[0];
     const emotionList = emotions
-      .slice(0, 3) // 상위 3개만
+      .slice(0, 3)
       .map(e => `${e.type}(${(e.score * 100).toFixed(0)}%)`)
       .join(', ');
 
@@ -125,7 +119,7 @@ ${emotionList}
   "advice": "따뜻한 조언 (30-50자)",
   "emotionData": [
     {
-      "emotion": 1, // ${EmotionType.HAPPY}:HAPPY, ${EmotionType.SURPRISED}:SURPRISED, ${EmotionType.ANGRY}:ANGRY, ${EmotionType.SAD}:SAD, ${EmotionType.DISGUSTED}:DISGUSTED, ${EmotionType.HATE}:HATE, ${EmotionType.FEAR}:FEAR
+      "emotion": 1,
       "summary": "감정 요약",
       "cause": "감정 원인"
     }
@@ -136,13 +130,12 @@ ${emotionList}
 `;
   }
 
-  // 최종 일기 생성 프롬프트 (세션 종료 시, 전체 대화 기반)
   static getFinalDiaryPrompt(
     emotionSummary: { type: string; score: number }[],
     conversationTranscript: string
   ): string {
     const emotionList = emotionSummary
-      .slice(0, 5) // 상위 5개
+      .slice(0, 5)
       .map(e => `${e.type}(${(e.score * 100).toFixed(0)}%)`)
       .join(', ');
 
@@ -167,7 +160,7 @@ ${conversationTranscript}
   "advice": "따뜻한 조언과 격려 (50-100자)",
   "emotionData": [
     {
-      "emotion": 1, // ${EmotionType.HAPPY}:HAPPY, ${EmotionType.SURPRISED}:SURPRISED, ${EmotionType.ANGRY}:ANGRY, ${EmotionType.SAD}:SAD, ${EmotionType.DISGUSTED}:DISGUSTED, ${EmotionType.HATE}:HATE, ${EmotionType.FEAR}:FEAR
+      "emotion": 1,
       "summary": "감정에 대한 요약",
       "cause": "감정의 원인"
     }

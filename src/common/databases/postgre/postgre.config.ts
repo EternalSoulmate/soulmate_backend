@@ -6,7 +6,6 @@ type PostgresConfig = TypeOrmModuleOptions & {
   type: 'postgres';
 };
 
-// 공통 데이터베이스 설정
 const dbConfig: PostgresConfig = {
   type: 'postgres',
   host: process.env.DB_HOST,
@@ -15,7 +14,6 @@ const dbConfig: PostgresConfig = {
   password: process.env.DB_PASSWORD,
   database: process.env.DB_NAME,
   entities: [`${__dirname}/../../**/*.entity{.ts,.js}`],
-  // 개발 환경에서만 자동 동기화 사용
   synchronize: process.env.NODE_ENV !== 'production',
 };
 
@@ -45,7 +43,6 @@ export class PostgresConnection implements DatabaseConnection<DataSource> {
   }
 }
 
-// TypeORM CLI를 위한 DataSource 인스턴스
 const dataSource = new DataSource({
   ...dbConfig,
   migrations: [`${__dirname}/migrations/**/*{.ts,.js}`],

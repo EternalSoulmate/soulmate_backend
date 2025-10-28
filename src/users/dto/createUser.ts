@@ -27,8 +27,6 @@ export class CreateUserReqDto {
   @IsNotEmpty({ message: "이름은 필수입니다." })
   name: string;
 
-  // 이메일 인증 후 true로 변경
-  @IsBoolean()
   isVerified: boolean = false;
 }
 

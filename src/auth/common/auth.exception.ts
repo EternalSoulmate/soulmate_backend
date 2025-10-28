@@ -33,7 +33,6 @@ export class SocialProfileException extends AuthException {
   }
 }
 
-// 소셜 로그인 관련 예외
 export class SocialLoginRequireCodeException extends AuthException {
   constructor() {
     super("소셜 로그인에는 인증 코드가 필요합니다.", HttpStatus.BAD_REQUEST);
@@ -84,7 +83,6 @@ export class AppleTokenEmailNotFoundException extends AppleLoginException {
   }
 }
 
-// 토큰 관련 예외
 export class RefreshTokenEmailNotFoundException extends InvalidTokenException {
   constructor() {
     super();
@@ -97,7 +95,6 @@ export class RefreshTokenInvalidException extends InvalidTokenException {
   }
 }
 
-// 이메일 서비스 관련 예외
 export class EmailServiceException extends HttpException {
   constructor(message: string) {
     super(message, HttpStatus.INTERNAL_SERVER_ERROR);

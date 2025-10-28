@@ -14,14 +14,11 @@ export class SeedModule {}
 async function bootstrap() {
   const app = await NestFactory.createApplicationContext(SeedModule);
 
-  // CommandService 사용 수정
   const commandService = app.get(CommandService);
 
-  // 명령어 구성
   const seedType = process.argv[2];
   const count = process.argv[3] || "1";
 
-  // 명령어 실행 (예: user:seed 10)
   await commandService.exec([`${seedType}:seed`, count]);
 
   await app.close();

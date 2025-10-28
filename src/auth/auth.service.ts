@@ -28,7 +28,6 @@ export class AuthService implements IAuthService {
     private readonly jwtService: AuthJwtService
   ) {}
 
-  // 로그인 처리
   async login(loginDto: LoginDto): Promise<TokenInfo> {
     const email =
       loginDto.provider === "email"
@@ -49,7 +48,6 @@ export class AuthService implements IAuthService {
     return tokenInfo;
   }
 
-  // 비밀번호 검증
   async validatePassword(
     findPassword: string,
     loginPassword: string
@@ -73,7 +71,6 @@ export class AuthService implements IAuthService {
     if (!code) {
       throw new SocialLoginRequireCodeException();
     }
-    // 소셜 로그인 제공자 확인
     switch (provider) {
       case "kakao":
         return this.kakaoService.getSocialEmail(code);
@@ -102,14 +99,9 @@ export class AuthService implements IAuthService {
 
     const user = await this.authRepository.findUserbyEmail(email);
 
-    // 새 토큰 발급
     return await this.jwtService.getJwtToken(email, user.id, "email");
   }
 
-  /**
-   * 로그아웃
-   */
   async logout(accessToken: string, refreshToken: string): Promise<void> {
-    // TODO: 레디스 구현 시 추가 예정
   }
 }

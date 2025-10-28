@@ -13,8 +13,5 @@ RUN npm install && npm install -g nodemon
 # 전체 소스 복사
 COPY . .
 
-# nodemon 설정 포함
-COPY nodemon.json .
-
 # 개발용 디버그 실행
 CMD ["npm", "run", "start:dev"]
