@@ -71,9 +71,20 @@ export interface VideoStreamConfig {
   maxDuration?: number; // 초 단위
 }
 
+// Lambda AI에서 반환하는 감정 레이블
+export enum LambdaEmotionType {
+  ANGER = 'Anger',
+  ANXIETY = 'Anxiety',
+  HAPPINESS = 'Happiness',
+  NEUTRAL = 'Neutral',
+  PANIC = 'Panic',
+  SADNESS = 'Sadness',
+  WOUND = 'Wound',
+}
+
 // 감정 점수
 export interface EmotionScore {
-  type: string;
+  type: LambdaEmotionType; // LambdaEmotionType 사용
   score: number;
 }
 
@@ -81,6 +92,14 @@ export interface EmotionScore {
 export interface LambdaAIResponse {
   emotions: EmotionScore[];
   timestamp: string;
+}
+
+// Lambda AI 서버가 반환하는 전체 응답 데이터 구조
+export interface LambdaFullResponse {
+  video: string;
+  summary: Array<{ type: string; avg_score: number }>;
+  frames: Array<{ timestamp: string; emotions: EmotionScore[] }>;
+  processed_at: string;
 }
 
 // 우리가 사용하는 최종 AI 응답 데이터 (우리가 보낸 정보 + AI 분석 결과)

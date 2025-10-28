@@ -74,10 +74,10 @@ export interface DiaryGenerationRequest {
 export interface DiaryGenerationResponse {
   todayDiary: string;
   advice: string;
-  emotionSummary: {
+  date: string; // Add date field as string
+  emotionData: {
     emotion: number; // EmotionType enum
     summary: string;
     cause: string;
   }[];
-  timestamp: string;
 }

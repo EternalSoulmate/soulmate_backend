@@ -96,6 +96,13 @@ export class DiariesRepository {
     return diary;
   }
 
+  async updateDiaryContent(
+    id: number,
+    updateDiaryDto: CreateDiaryDto,
+  ): Promise<UpdateResult> {
+    return this.diariesRepository.update(id, updateDiaryDto);
+  }
+
   async deleteDiary(id: number): Promise<number> {
     const diary = await this.diariesRepository.delete(id);
     const affected = diary.affected;

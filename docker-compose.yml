@@ -27,10 +27,14 @@ services:
       REDIS_PORT: ${REDIS_PORT:-6379}
       REDIS_PASSWORD: ${REDIS_PASSWORD:-redis_password}
       REDIS_PREFIX: ${REDIS_PREFIX:-"soulmate:"}
+      # Google Cloud Speech-to-Text 관련 환경 변수 추가
+      GOOGLE_CLOUD_PROJECT_ID: ${GOOGLE_CLOUD_PROJECT_ID:-responsive-ray-476506-p5}
+      GOOGLE_CLOUD_KEYFILE_PATH: /usr/src/app/responsive-ray-476506-p5-1e58509091ca.json # 컨테이너 내부 경로
     volumes:
       - .:/usr/src/app
       - /usr/src/app/node_modules
       - ${LOG_PATH:-./logs}:/usr/src/app/logs
+      - ./responsive-ray-476506-p5-1e58509091ca.json:/usr/src/app/responsive-ray-476506-p5-1e58509091ca.json # 키 파일 마운트
     networks:
       - soulmate_network
     depends_on:

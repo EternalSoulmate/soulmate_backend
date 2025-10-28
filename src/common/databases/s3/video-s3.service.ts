@@ -18,67 +18,27 @@ export class VideoS3Service {
     this.bucketName = process.env.S3_BUCKET_NAME
   }
 
-  async uploadAudioSegment(
-    sessionId: string,
-    audioBuffer: Buffer,
-    segmentNumber: number,
-    startTimestamp: number,
-    endTimestamp: number,
-    format: string = 'webm'
-  ): Promise<string> {
-    try {
-      this.logger.log(`음성 세그먼트 업로드 시작: ${sessionId} 세그먼트 ${segmentNumber}`);
-      
-      const fileName = `audio_segment_${segmentNumber}_${startTimestamp}_${endTimestamp}.${format}`;
-      const key = `audio/${sessionId}/segments/${fileName}`;
-
-      const command = new PutObjectCommand({
-        Bucket: this.bucketName,
-        Key: key,
-        Body: audioBuffer,
-        ContentType: `audio/${format}`,
-        Metadata: {
-          sessionId: sessionId,
-          segmentNumber: segmentNumber.toString(),
-          startTimestamp: startTimestamp.toString(),
-          endTimestamp: endTimestamp.toString(),
-          duration: ((endTimestamp - startTimestamp) / 1000).toString(),
-        },
-      });
-
-      await this.s3Client.send(command);
-
-      const audioUrl = `https://${this.bucketName}.s3.${process.env.AWS_REGION}.amazonaws.com/${key}`;
-      
-      this.logger.log(`음성 세그먼트 업로드 성공: ${fileName} -> ${audioUrl}`);
-      return audioUrl;
-
-    } catch (error) {
-      this.logger.error(`음성 세그먼트 S3 업로드 실패: ${error}`);
-      throw error;
-    }
-  }
-
   async uploadVideoSegment(
     sessionId: string,
     videoBuffer: Buffer,
     segmentNumber: number,
     startTimestamp: number,
-    endTimestamp: number
+    endTimestamp: number,
+    format: string = 'webm' // format 매개변수 추가 (기본값 webm)
   ): Promise<string> {
     try {
-      this.logger.log(`영상 세그먼트 업로드 시작: ${sessionId} 세그먼트 ${segmentNumber} -> ${startTimestamp} ~ ${endTimestamp}`);
+      this.logger.debug(`영상 세그먼트 업로드 시작: ${sessionId} 세그먼트 ${segmentNumber} -> ${startTimestamp} ~ ${endTimestamp}`);
       
-      const fileName = `segment_${segmentNumber}_${startTimestamp}_${endTimestamp}.webm`;
+      const fileName = `segment_${segmentNumber}_${startTimestamp}_${endTimestamp}.${format}`; // 포맷 적용
       const key = `video/${sessionId}/segments/${fileName}`;
 
-      this.logger.log(`📁 S3 키: ${key}, 파일 크기: ${videoBuffer.length} bytes`);
+      this.logger.debug(`📁 S3 키: ${key}, 파일 크기: ${videoBuffer.length} bytes`);
 
       const command = new PutObjectCommand({
         Bucket: this.bucketName,
         Key: key,
         Body: videoBuffer,
-        ContentType: 'video/webm',
+        ContentType: `video/${format}`, // 포맷에 따라 ContentType 설정
         Metadata: {
           sessionId: sessionId,
           segmentNumber: segmentNumber.toString(),
@@ -92,7 +52,7 @@ export class VideoS3Service {
 
       const videoUrl = `https://${this.bucketName}.s3.${process.env.AWS_REGION}.amazonaws.com/${key}`;
       
-      this.logger.log(`영상 세그먼트 업로드 성공: ${fileName} -> ${videoUrl}`);
+      this.logger.debug(`영상 세그먼트 업로드 성공: ${fileName} -> ${videoUrl}`);
       return videoUrl;
 
     } catch (error) {
@@ -112,7 +72,7 @@ export class VideoS3Service {
       const fileName = `frame_${frameId}_${timestamp}.jpg`;
       const key = `video/${sessionId}/frames/${fileName}`;
 
-      this.logger.log(`AI 분석용 프레임 업로드 시작: ${sessionId}/${frameId}`);
+      this.logger.debug(`AI 분석용 프레임 업로드 시작: ${sessionId}/${frameId}`);
 
       const command = new PutObjectCommand({
         Bucket: this.bucketName,
@@ -131,7 +91,7 @@ export class VideoS3Service {
 
       const frameUrl = `https://${this.bucketName}.s3.${process.env.AWS_REGION}.amazonaws.com/${key}`;
       
-      this.logger.log(`AI 분석용 프레임 업로드 성공: ${frameId} -> ${frameUrl}`);
+      this.logger.debug(`AI 분석용 프레임 업로드 성공: ${frameId} -> ${frameUrl}`);
       return frameUrl;
 
     } catch (error) {
@@ -144,9 +104,11 @@ export class VideoS3Service {
   async cleanupSessionFrames(sessionId: string): Promise<void> {
     try {
       // 실제 구현 시에는 ListObjects와 DeleteObjects를 사용
-      this.logger.log(`세션 ${sessionId}의 프레임 정리 완료`);
+      this.logger.debug(`세션 ${sessionId}의 프레임 정리 완료`);
     } catch (error) {
       this.logger.error(`세션 정리 실패: ${error}`);
     }
   }
 }
+
+

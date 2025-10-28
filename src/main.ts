@@ -10,7 +10,9 @@ import { NestExpressApplication } from "@nestjs/platform-express";
 import { join } from "path";
 
 async function bootstrap() {
-  const app = await NestFactory.create<NestExpressApplication>(AppModule);
+  const app = await NestFactory.create<NestExpressApplication>(AppModule, {
+    logger: ["error", "warn", "log", "debug"], // verbose만 비활성화(쓸모없는 상세 로그 숨김)
+  });
 
   app.useStaticAssets(join(__dirname, '..', 'public'));
   app.useWebSocketAdapter(new IoAdapter(app));
@@ -62,9 +64,10 @@ async function bootstrap() {
   const port = process.env.PORT ? parseInt(process.env.PORT) : 3000;
   await app.listen(port, "0.0.0.0");
 
-  console.log(`애플리케이션이 http://localhost:${port} 에서 실행 중입니다.`);
-  console.log(
-    `API 문서는 http://localhost:${port}/api 에서 확인하실 수 있습니다.`
-  );
+  // 콘솔 출력은 유지하지 않지만 필요 시 주석 해제 가능
+  // console.log(`애플리케이션이 http://localhost:${port} 에서 실행 중입니다.`);
+  // console.log(
+  //   `API 문서는 http://localhost:${port}/api 에서 확인하실 수 있습니다.`
+  // );
 }
 bootstrap();

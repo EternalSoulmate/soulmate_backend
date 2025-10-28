@@ -9,23 +9,23 @@ export class VideoHandler {
   constructor(private readonly videoService: VideoService) {}
 
   // AI 서버로 프레임 전송 및 응답 처리
-  async handleAIProcessing(sessionId: string, frameId: string): Promise<AIVideoResponse> {
-    try {
-      const aiResponse = await this.videoService.sendFrameToAI(sessionId, frameId);
+  // async handleAIProcessing(sessionId: string, frameId: string): Promise<AIVideoResponse> {
+  //   try {
+  //     const aiResponse = await this.videoService.sendFrameToAI(sessionId, frameId);
       
-      // AI 응답을 기반으로 추가 처리 로직
-      // emotions[0]이 가장 높은 score (Lambda에서 정렬되어 옴)
-      const topEmotion = aiResponse.emotions[0];
-      if (topEmotion && topEmotion.score > 0.8) {
-        this.logger.log(`높은 신뢰도 AI 분석 결과 (${topEmotion.type}: ${(topEmotion.score * 100).toFixed(1)}%)`);
-      }
+  //     // AI 응답을 기반으로 추가 처리 로직
+  //     // emotions[0]이 가장 높은 score (Lambda에서 정렬되어 옴)
+  //     const topEmotion = aiResponse.emotions[0];
+  //     if (topEmotion && topEmotion.score > 0.8) {
+  //       this.logger.log(`높은 신뢰도 AI 분석 결과 (${topEmotion.type}: ${(topEmotion.score * 100).toFixed(1)}%)`);
+  //     }
 
-      return aiResponse;
-    } catch (error) {
-      this.logger.error(`AI 처리 중 오류 발생: ${error}`);
-      throw error;
-    }
-  }
+  //     return aiResponse;
+  //   } catch (error) {
+  //     this.logger.error(`AI 처리 중 오류 발생: ${error}`);
+  //     throw error;
+  //   }
+  // }
 
   // 프레임 품질 최적화
   optimizeFrameQuality(frameData: VideoFrameData): VideoFrameData {

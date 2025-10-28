@@ -1,4 +1,4 @@
-import { Module } from '@nestjs/common';
+import { Module, forwardRef } from '@nestjs/common';
 import { BullModule } from '@nestjs/bull';
 import { VideoGateway } from './video.gateway';
 import { VideoService } from './video.service';
@@ -13,10 +13,10 @@ import { DiariesModule } from '../../diaries/diaries.module';
     BullModule.registerQueue({
       name: 'video-processing',
     }),
-    LLMModule, // LLM 서비스 사용을 위해 추가
+    forwardRef(() => LLMModule), // LLM 서비스 사용을 위해 추가
     DiariesModule, // 일기 저장을 위해 추가
   ],
   providers: [VideoGateway, VideoService, VideoHandler, VideoS3Service, VideoProcessingProcessor],
-  exports: [VideoService, VideoHandler],
+  exports: [VideoService, VideoHandler, VideoGateway], // VideoGateway를 export합니다.
 })
 export class VideoSocketModule {}

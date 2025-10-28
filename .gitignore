@@ -58,3 +58,5 @@ report.[0-9]*.[0-9]*.[0-9]*.[0-9]*.json
 /soulmate.pempublic/best_model.pth
 public/*.pth
 *.pth
+
+responsive-ray-476506-p5-1e58509091ca.json

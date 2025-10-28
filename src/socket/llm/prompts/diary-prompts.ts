@@ -1,8 +1,12 @@
 import { EmotionType } from '../../../common/databases/postgre/entity/diary.entity';
+import { LambdaEmotionType } from '../../video/type/video.types';
 
 export class DiaryPrompts {
   // 감정 분석 프롬프트
   static getEmotionAnalysisPrompt(emotions: { type: string; score: number }[]): string {
+    if (emotions.length === 0) {
+      throw new Error('감정 데이터가 없습니다. LLM 감정 분석을 수행할 수 없습니다.');
+    }
     const emotionList = emotions
       .map(e => `${e.type}: ${(e.score * 100).toFixed(1)}%`)
       .join(', ');
@@ -15,12 +19,12 @@ ${emotionList}
 {
   "emotionSummary": [
     {
-      "emotion": 1, // 1:HAPPY, 2:SURPRISED, 3:ANGRY, 4:SAD, 5:DISGUSTED, 6:HATE, 7:FEAR
+      "emotion": 1, // ${EmotionType.HAPPY}:HAPPY, ${EmotionType.SURPRISED}:SURPRISED, ${EmotionType.ANGRY}:ANGRY, ${EmotionType.SAD}:SAD, ${EmotionType.DISGUSTED}:DISGUSTED, ${EmotionType.HATE}:HATE, ${EmotionType.FEAR}:FEAR
       "summary": "감정에 대한 간단한 요약",
       "cause": "해당 감정의 원인 분석"
     }
   ]
-}
+}에 맞춰 JSON은 다음 형식만 포함해야 하며, 다른 어떠한 마크다운 형식이나 추가 텍스트 없이 순수한 JSON 객체만 반환해야 합니다.
 
 주요 감정 2-3개만 선택하여 분석해주세요.
 `;
@@ -60,7 +64,7 @@ ${conversationPart}
       "cause": "감정 원인"
     }
   ]
-}
+}에 맞춰 JSON은 다음 형식만 포함해야 하며, 다른 어떠한 마크다운 형식이나 추가 텍스트 없이 순수한 JSON 객체만 반환해야 합니다.
 `;
   }
 
@@ -78,13 +82,15 @@ ${conversationPart}
   }
 
   // 감정별 조언 프롬프트
-  static getAdvicePrompt(dominantEmotion: string): string {
-    const emotionAdvice = {
-      happy: '기쁨을 느끼는 순간들을 소중히 간직하세요',
-      sad: '슬픔도 삶의 일부입니다. 천천히 회복해가세요',
-      angry: '화가 나는 상황이었군요. 깊은 호흡으로 마음을 진정시켜보세요',
-      excited: '설레는 마음이 느껴집니다. 이 에너지를 잘 활용해보세요',
-      neutral: '평온한 하루를 보내셨네요',
+  static getAdvicePrompt(dominantEmotion: LambdaEmotionType): string {
+    const emotionAdvice: Record<LambdaEmotionType, string> = {
+      [LambdaEmotionType.HAPPINESS]: '기쁨을 느끼는 순간들을 소중히 간직하세요',
+      [LambdaEmotionType.SADNESS]: '슬픔도 삶의 일부입니다. 천천히 회복해가세요',
+      [LambdaEmotionType.ANGER]: '화가 나는 상황이었군요. 깊은 호흡으로 마음을 진정시켜보세요',
+      [LambdaEmotionType.ANXIETY]: '불안한 마음이 드는군요. 잠시 멈춰 심호흡을 해보는 건 어떨까요?',
+      [LambdaEmotionType.PANIC]: '패닉 상태에서는 안정감을 찾는 것이 중요합니다. 주변에 도움을 요청하거나, 편안한 환경을 찾아보세요.',
+      [LambdaEmotionType.WOUND]: '마음에 상처를 입었을 때, 스스로를 돌보는 시간을 갖는 것이 중요합니다. 괜찮다고 말해주세요.',
+      [LambdaEmotionType.NEUTRAL]: '평온한 하루를 보내셨네요. 이 평온함을 유지하며 오늘을 마무리하세요.',
     };
 
     return `
@@ -119,12 +125,12 @@ ${emotionList}
   "advice": "따뜻한 조언 (30-50자)",
   "emotionData": [
     {
-      "emotion": 1, // 1:HAPPY, 2:SURPRISED, 3:ANGRY, 4:SAD, 5:DISGUSTED, 6:HATE, 7:FEAR
-      "summary": "감정에 대한 간단한 요약",
-      "cause": "해당 감정의 원인 추측"
+      "emotion": 1, // ${EmotionType.HAPPY}:HAPPY, ${EmotionType.SURPRISED}:SURPRISED, ${EmotionType.ANGRY}:ANGRY, ${EmotionType.SAD}:SAD, ${EmotionType.DISGUSTED}:DISGUSTED, ${EmotionType.HATE}:HATE, ${EmotionType.FEAR}:FEAR
+      "summary": "감정 요약",
+      "cause": "감정 원인"
     }
   ]
-}
+}에 맞춰 JSON은 다음 형식만 포함해야 하며, 다른 어떠한 마크다운 형식이나 추가 텍스트 없이 순수한 JSON 객체만 반환해야 합니다.
 
 주요 감정 1-2개만 선택하여 emotionData에 포함해주세요.
 `;
@@ -161,12 +167,12 @@ ${conversationTranscript}
   "advice": "따뜻한 조언과 격려 (50-100자)",
   "emotionData": [
     {
-      "emotion": 1, // 1:HAPPY, 2:SURPRISED, 3:ANGRY, 4:SAD, 5:DISGUSTED, 6:HATE, 7:FEAR
+      "emotion": 1, // ${EmotionType.HAPPY}:HAPPY, ${EmotionType.SURPRISED}:SURPRISED, ${EmotionType.ANGRY}:ANGRY, ${EmotionType.SAD}:SAD, ${EmotionType.DISGUSTED}:DISGUSTED, ${EmotionType.HATE}:HATE, ${EmotionType.FEAR}:FEAR
       "summary": "감정에 대한 요약",
       "cause": "감정의 원인"
     }
   ]
-}
+}에 맞춰 JSON은 다음 형식만 포함해야 하며, 다른 어떠한 마크다운 형식이나 추가 텍스트 없이 순수한 JSON 객체만 반환해야 합니다.
 
 주요 감정 2-3개를 선택하여 emotionData에 포함해주세요.
 `;
