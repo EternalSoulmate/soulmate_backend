@@ -542,12 +542,12 @@ export class VideoService {
       
       try {
         const emotionTypeMap = {
-          [LambdaEmotionType.HAPPINESS]: EmotionType.HAPPY,
-          [LambdaEmotionType.ANGER]: EmotionType.ANGRY,
-          [LambdaEmotionType.SADNESS]: EmotionType.SAD,
-          [LambdaEmotionType.ANXIETY]: EmotionType.FEAR,
-          [LambdaEmotionType.PANIC]: EmotionType.FEAR,
-          [LambdaEmotionType.WOUND]: EmotionType.SAD,
+          [LambdaEmotionType.HAPPINESS]: EmotionType.HAPPINESS,
+          [LambdaEmotionType.ANGER]: EmotionType.ANGER,
+          [LambdaEmotionType.SADNESS]: EmotionType.SADNESS,
+          [LambdaEmotionType.ANXIETY]: EmotionType.ANXIETY,
+          [LambdaEmotionType.PANIC]: EmotionType.PANIC,
+          [LambdaEmotionType.WOUND]: EmotionType.WOUND,
         };
 
         const savedDiary = await this.diariesService.createDiary(userId, {
@@ -555,7 +555,7 @@ export class VideoService {
           date: finalDiary.date,
           advice: finalDiary.advice,
           emotionData: top3Emotions.map(emotion => ({
-            emotion: emotionTypeMap[emotion.type] || EmotionType.HAPPY,
+            emotion: emotionTypeMap[emotion.type] || EmotionType.HAPPINESS,
             summary: `${emotion.type} 감정이 ${emotion.score.toFixed(2)}점 감지되었습니다`,
             cause: '영상 통화 중 누적된 감정 분석 결과'
           })),

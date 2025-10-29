@@ -4,13 +4,13 @@ import { User } from "./user.entity";
 import { IsNumber, IsString } from "class-validator";
 
 export enum EmotionType {
-  HAPPY = 1,
-  SURPRISED = 2,
-  ANGRY = 3,
-  SAD = 4,
-  DISGUSTED = 5,
-  HATE = 6,
-  FEAR = 7,
+  HAPPINESS = 1,
+  ANGER = 2,
+  ANXIETY = 3,
+  NEUTRAL = 4,
+  PANIC = 5,
+  SADNESS = 6,
+  WOUND = 7,
 }
 
 export class EmotionData {

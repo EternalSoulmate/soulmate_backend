@@ -67,13 +67,13 @@ export interface VideoStreamConfig {
 }
 
 export enum LambdaEmotionType {
-  ANGER = 'Anger',
-  ANXIETY = 'Anxiety',
-  HAPPINESS = 'Happiness',
-  NEUTRAL = 'Neutral',
-  PANIC = 'Panic',
-  SADNESS = 'Sadness',
-  WOUND = 'Wound',
+  ANGER = 'Anger',//1
+  ANXIETY = 'Anxiety',//2
+  HAPPINESS = 'Happiness',//3
+  NEUTRAL = 'Neutral',//4
+  PANIC = 'Panic',//5
+  SADNESS = 'Sadness',//6
+  WOUND = 'Wound',//7
 }
 
 export interface EmotionScore {
