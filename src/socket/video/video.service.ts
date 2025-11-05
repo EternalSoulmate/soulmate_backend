@@ -254,8 +254,8 @@ export class VideoService {
         this.logger.debug(`[VideoService] STT Transcription Result: ${transcription}`);
         await this.llmService.callGeminiWithHistory(
           sessionId,
-          transcription, // "사용자 음성:" 접두사 제거 (LLMService에서 추가)
-          { provider: 'gemini', model: 'gemini-2.5-flash' },
+          transcription, // 📍 "사용자 음성:" 접두사 제거 (LLMService에서 추가)
+          { provider: 'gemini', model: 'gemini-2.0-flash-lite' }, // 📍 LLM 모델 통일
         );
         return transcription;
       } else {
@@ -547,14 +547,19 @@ export class VideoService {
   ): Promise<any> {
     this.logger.debug(`[VideoService] generateRealtimeDiaryFromEmotion called for sessionId: ${sessionId}, emotions: ${JSON.stringify(emotions)}`);
     try {
-      const diary = await this.llmService.generateRealtimeDiary(sessionId, emotions);
-      this.logger.debug(`[VideoService] Realtime Diary Generated: ${JSON.stringify(diary)}`);
-      this.sessionDiaries.set(sessionId, diary);
-
-      return diary;
+      // 📍 [수정] 스트리밍을 위해 llmService의 'generateRealtimeDiary'를 직접 호출합니다.
+      // (반환값이 void가 되고, 스트림 emit은 LLMService가 담당합니다)
+      await this.llmService.generateRealtimeDiaryStream(sessionId, emotions);
+      this.logger.debug(`[VideoService] Realtime Diary Stream 요청 완료`);
+      
     } catch (error) {
       this.logger.error(`실시간 일기 생성 실패: ${error}`);
-      throw error;
+      // 스트림 실패 시 클라이언트에 에러 전송
+      try {
+        this.llmService.videoGateway.server.to(sessionId).emit('diary-stream-error', { error: error });
+      } catch (e) {
+        this.logger.warn('스트림 에러 emit 실패');
+      }
     }
   }
 

@@ -23,7 +23,8 @@ export class LLMService {
   private readonly MIN_API_CALL_INTERVAL = Number(process.env.LLM_MIN_API_CALL_INTERVAL) || 6000; 
   constructor(
     private readonly configService: ConfigService,
-    @Inject(forwardRef(() => VideoGateway)) private readonly videoGateway: VideoGateway,
+    // 📍 [수정] public으로 변경하여 이 클래스 내에서 videoGateway를 직접 사용
+    @Inject(forwardRef(() => VideoGateway)) public readonly videoGateway: VideoGateway,
   ) {
     const apiKey = this.configService.get<string>('GEMINI_API_KEY');
     
@@ -67,7 +68,7 @@ export class LLMService {
       }
       this.lastApiCallTime = Date.now();
       
-      const modelName = config?.model || process.env.LLM_FLASH_MODEL || 'gemini-2.5-flash'; 
+      const modelName = config?.model || process.env.LLM_FLASH_MODEL || 'gemini-2.0-flash-lite'; 
       const model = this.genAI.getGenerativeModel({ model: modelName, systemInstruction }); 
       this.logger.debug(`🤖 Gemini API 호출 시작 (단발성): ${modelName}`);
       if (systemInstruction) {
@@ -125,7 +126,7 @@ export class LLMService {
         await new Promise(resolve => setTimeout(resolve, waitTime));
       }
       this.lastApiCallTime = Date.now();
-      const modelName = config?.model || process.env.LLM_FLASH_MODEL || 'gemini-2.5-flash';
+      const modelName = config?.model || process.env.LLM_FLASH_MODEL || 'gemini-2.0-flash-lite';
       
       const model = this.genAI.getGenerativeModel({ 
         model: modelName,
@@ -237,7 +238,7 @@ export class LLMService {
       try {
         responseText = await this.callGemini(prompt, {
           provider: 'gemini',
-          model: process.env.LLM_DIARY_MODEL || process.env.LLM_FLASH_MODEL || 'gemini-2.5-flash', 
+          model: process.env.LLM_DIARY_MODEL || process.env.LLM_FLASH_MODEL || 'gemini-2.0-flash-lite', 
           temperature: Number(process.env.LLM_DIARY_TEMPERATURE) || 0.8,
           maxTokens: Number(process.env.LLM_DIARY_MAX_TOKENS) || 2000,
         }, systemInstruction);
@@ -279,7 +280,7 @@ export class LLMService {
       const systemInstruction = this.getSystemInstruction(dominantEmotion);
       try {
         responseText = await this.callGemini(prompt, {
-          model: process.env.LLM_EMOTION_MODEL || process.env.LLM_FLASH_MODEL || 'gemini-2.5-flash',
+          model: process.env.LLM_EMOTION_MODEL || process.env.LLM_FLASH_MODEL || 'gemini-2.0-flash-lite',
         }, systemInstruction);
       } catch (llmError: any) {
         this.logger.error(`LLM 호출 실패 (analyzeEmotions): ${llmError?.message || llmError}`);
@@ -320,86 +321,102 @@ export class LLMService {
     const prompt = DiaryPrompts.getCustomPrompt(template, variables);
     const newConfig = {
       ...config,
-      model: config?.model || process.env.LLM_CUSTOM_PROMPT_MODEL || process.env.LLM_FLASH_MODEL || 'gemini-2.5-flash',
+      model: config?.model || process.env.LLM_CUSTOM_PROMPT_MODEL || process.env.LLM_FLASH_MODEL || 'gemini-2.0-flash-lite',
     };
     return this.callGemini(prompt, newConfig);
   }
-  async generateRealtimeDiary(
+
+  // 📍 [수정] generateRealtimeDiary -> generateRealtimeDiaryStream
+  async generateRealtimeDiaryStream(
     sessionId: string,
     emotions: { type: string; score: number }[]
-  ): Promise<DiaryGenerationResponse> {
-    let responseText: string | undefined;
-    try {
-      if (!emotions || emotions.length === 0) {
-        this.logger.warn('감정 데이터가 없어 실시간 일기 생성을 건너킵니다.');
-        return { todayDiary: '', date: new Date().toISOString().split('T')[0], advice: '', emotionData: [] };
-      }
-      const history = this.conversationHistory.get(sessionId) || [];
+  ): Promise<void> { // 📍 반환 타입이 void가 됩니다. (emit으로 대체)
+    
+    if (!emotions || emotions.length === 0) {
+      this.logger.warn('감정 데이터가 없어 실시간 일기 생성을 건너킵니다.');
+      return;
+    }
+
+    if (!this.videoGateway || !this.videoGateway.server) {
+      this.logger.warn('VideoGateway 서버 인스턴스 없어 emit 실패 (generateRealtimeDiaryStream)');
+      return;
+    }
+
+    const history = this.conversationHistory.get(sessionId) || [];
+    const lastUserUtterance = [...history]
+      .reverse()
+      .find(m => m.role === 'user' && typeof m.parts?.[0]?.text === 'string' && m.parts[0].text.startsWith('사용자 음성: '))?.parts?.[0]?.text
+      ?.replace(/^사용자 음성:\s*/, '') || '';
       
-      const lastUserUtterance = [...history]
-        .reverse()
-        .find(m => m.role === 'user' && typeof m.parts?.[0]?.text === 'string' && m.parts[0].text.startsWith('사용자 음성: '))?.parts?.[0]?.text
-        ?.replace(/^사용자 음성:\s*/, '') || ''; // "사용자 음성: " 부분 제거
-        
-      const emotionSummaryLine = emotions.map(e => `${e.type}(${(e.score * 100).toFixed(0)}%)`).join(', ');
-      const prompt = `실시간 대화 중입니다. 사용자의 최근 발화는 "${lastUserUtterance}"이고, 현재 감정은 ${emotionSummaryLine}입니다. 이 상황에 맞는 짧은 공감 일기와 조언을 JSON 형식({"todayDiary": "...", "advice": "...", "emotionData": [...]})으로 작성해주세요. JSON은 "todayDiary", "advice", "emotionData" 키만 포함해야 하며, 다른 어떠한 마크다운 형식이나 추가 텍스트 없이 순수한 JSON 객체만 반환해야 합니다.`;
-      this.logger.debug(`🤖 실시간 일기 생성 시작 (대화 기반): ${sessionId} - 텍스트 우선 (${emotions[0].type} ${(emotions[0].score * 100).toFixed(0)}%)`);
-      const dominantEmotion = emotions.sort((a, b) => b.score - a.score)[0].type;
-      const systemInstruction = this.getSystemInstruction(dominantEmotion);
-      try {
-        responseText = await this.callGemini(prompt, {
-          provider: 'gemini',
-          model: process.env.LLM_REALTIME_DIARY_MODEL || process.env.LLM_FLASH_MODEL || 'gemini-2.5-flash',
-          temperature: Number(process.env.LLM_REALTIME_DIARY_TEMPERATURE) || 0.8,
-          maxTokens: Number(process.env.LLM_REALTIME_DIARY_MAX_TOKENS) || 500,
-        }, systemInstruction);
-      } catch (llmError: any) {
-        this.logger.error(`LLM 호출 실패 (generateRealtimeDiary): ${llmError?.message || llmError}`);
-        return { todayDiary: '', date: new Date().toISOString().split('T')[0], advice: '', emotionData: [] }; 
+    const emotionSummaryLine = emotions.map(e => `${e.type}(${(e.score * 100).toFixed(0)}%)`).join(', ');
+    const dominantEmotion = emotions.sort((a, b) => b.score - a.score)[0].type;
+    const systemInstruction = this.getSystemInstruction(dominantEmotion);
+    const modelName = process.env.LLM_REALTIME_DIARY_MODEL || process.env.LLM_FLASH_MODEL || 'gemini-2.0-flash-lite';
+    const model = this.genAI.getGenerativeModel({ 
+      model: modelName, 
+      systemInstruction 
+    });
+
+    this.logger.debug(`🤖 실시간 일기 스트림 생성 시작: ${sessionId} (모델: ${modelName})`);
+
+    // --- 1차 호출: 일기 텍스트 스트리밍 ---
+    try {
+      const promptText = `실시간 대화 중입니다. 사용자의 최근 발화는 "${lastUserUtterance}"이고, 현재 감정은 ${emotionSummaryLine}입니다. 이 상황에 맞는 공감 일기를 작성해주세요. 응답은 오직 '일기 본문'만 포함해야 하며, 다른 어떠한 서론, 결론, 설명, 마크다운 형식이나 추가 텍스트도 포함해서는 안 됩니다.`;
+      
+      const streamStartTime = Date.now();
+      this.logger.debug(`[LATENCY] (3) (Stream-Text) LLM API 호출 시작...`);
+      const resultStream = await model.generateContentStream(promptText);
+      
+      this.videoGateway.server.to(sessionId).emit('diary-stream-start');
+      
+      for await (const chunk of resultStream.stream) {
+        const chunkText = chunk.text();
+        this.videoGateway.server.to(sessionId).emit('diary-stream-chunk', chunkText);
       }
+      
+      this.videoGateway.server.to(sessionId).emit('diary-stream-end');
+      const streamEndTime = Date.now();
+      this.logger.debug(`[LATENCY] (3) (Stream-Text) LLM API 처리 시간: ${streamEndTime - streamStartTime}ms`);
+
+    } catch (error) {
+      this.logger.error(`❌ 일기 텍스트 스트리밍 실패: ${error}`);
+      this.videoGateway.server.to(sessionId).emit('diary-stream-error', { error: '일기 텍스트 생성 실패' });
+      return; // 조언/감정 호출 없이 종료
+    }
+
+    // --- 2차 호출: 조언 및 감정 데이터 (JSON) ---
+    try {
+      const promptAdvice = `사용자의 최근 발화는 "${lastUserUtterance}"이고, 현재 감정은 ${emotionSummaryLine}입니다. 이 상황에 맞는 짧은 조언과 감정 데이터를 JSON 형식({"advice": "...", "emotionData": [...]})으로 작성해주세요. 응답은 오직 JSON 객체여야 합니다.`;
+      
+      // callGemini 헬퍼를 사용하여 단발성으로 호출 (Rate Limit 포함)
+      const responseText = await this.callGemini(promptAdvice, {
+        model: modelName, // 동일 모델 사용
+        temperature: Number(process.env.LLM_REALTIME_DIARY_TEMPERATURE) || 0.8,
+        maxTokens: 500,
+      }, systemInstruction);
+
       const jsonText = this.extractJson(responseText);
       if (!jsonText) {
-          this.logger.error(`JSON 파싱 실패 (generateRealtimeDiary). 원시 응답: ${responseText?.substring(0, 500)}...`);
-          return { todayDiary: '', date: new Date().toISOString().split('T')[0], advice: '', emotionData: [] };
+          throw new Error('LLM 응답에서 유효한 JSON을 찾을 수 없습니다 (Advice).');
       }
       
-      let parsed;
-      try {
-        parsed = JSON.parse(jsonText);
-      } catch (parseError) {
-        this.logger.error(`JSON 파싱 중 에러 발생 (generateRealtimeDiary): ${parseError}`);
-        this.logger.error(`파싱 시도 텍스트: ${jsonText.substring(0, 500)}...`);
-        return { todayDiary: '', date: new Date().toISOString().split('T')[0], advice: '', emotionData: [] }; 
-      }
-      const result = {
-        todayDiary: parsed.todayDiary || 'AI가 응답을 생성하지 못했어요. 잠시 후 다시 시도해주세요.',
-        date: new Date().toISOString().split('T')[0],
+      const parsed = JSON.parse(jsonText);
+      const analysisResult = {
         advice: parsed.advice || '괜찮아요, 잠시 쉬었다가 다시 이야기 나눠봐요.',
         emotionData: parsed.emotionData || [],
       };
-      this.logger.debug(`✅ 실시간 일기 생성 완료: "${result.todayDiary.substring(0, 30)}..."`);
-      
-      if (this.videoGateway && this.videoGateway.server) {
-        try {
-          this.videoGateway.server.to(sessionId).emit('realtime-diary', result);
-          // --- 📍 [추가] (4) 서버가 프론트로 전송한 시점 로그 ---
-          this.logger.debug(`[LATENCY] (4) (realtime-diary) 프론트엔드로 결과 전송 완료.`);
-          // --- 📍 로그 끝 ---
-        } catch (gatewayError: any) {
-          this.logger.warn(`실시간 일기 emit 실패: VideoGateway 서버에 접근 중 오류 발생 (${gatewayError?.message || gatewayError})`);
-        }
-      } else {
-        this.logger.warn('VideoGateway 서버 인스턴스 없어 emit 실패 (generateRealtimeDiary)');
-      }
-      return result;
-    } catch (error: any) {
-      this.logger.error(`실시간 일기 생성 중 예측 불가 에러: ${error?.message || error}`);
-      if (error.stack) {
-        this.logger.error(`Stack: ${error.stack}`);
-      }
-      return { todayDiary: '', date: new Date().toISOString().split('T')[0], advice: '', emotionData: [] };
+
+      // 프론트로 조언 및 감정 데이터 전송
+      this.videoGateway.server.to(sessionId).emit('diary-analysis', analysisResult);
+      this.logger.debug(`[LATENCY] (4) (diary-analysis) 조언/감정 데이터 전송 완료.`);
+
+    } catch (error) {
+       this.logger.error(`❌ 조언/감정 데이터 생성 실패: ${error}`);
+       // 이 에러는 치명적이지 않으므로, 프론트에 따로 에러를 보내진 않습니다.
     }
   }
+
+
   async generateFinalDiary(
     sessionId: string,
     allEmotions: { type: string; score: number }[]
@@ -420,7 +437,7 @@ export class LLMService {
       try {
         responseText = await this.callGemini(prompt, {
           provider: 'gemini',
-          model: process.env.LLM_FINAL_DIARY_MODEL || process.env.LLM_FLASH_MODEL || 'gemini-2.5-flash',
+          model: process.env.LLM_FINAL_DIARY_MODEL || process.env.LLM_FLASH_MODEL || 'gemini-2.0-flash-lite',
           temperature: Number(process.env.LLM_FINAL_DIARY_TEMPERATURE) || 0.7,
           maxTokens: Number(process.env.LLM_FINAL_DIARY_MAX_TOKENS) || 1000,
         }, systemInstruction);

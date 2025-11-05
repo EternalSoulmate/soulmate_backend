@@ -325,8 +325,8 @@
             }
         }
 
-        // 🆕 실시간 일기 표시 업데이트
-        function updateDiaryDisplay(diary) {
+        // 📍 [수정] 실시간 일기 표시 업데이트 (조언, 감정만 추가하는 방식)
+        function updateDiaryDisplay(data) {
             const diaryContentDiv = document.getElementById('diaryContent');
             const diaryTimestampDiv = document.getElementById('diaryTimestamp');
             
@@ -334,56 +334,66 @@
             const now = new Date();
             diaryTimestampDiv.textContent = `마지막 업데이트: ${now.toLocaleTimeString()}`;
             
-            // 감정 라벨 매핑 (LLM 응답의 문자열 감정 이름을 처리하도록 수정)
+            // 감정 라벨 매핑
             const emotionLabels = {
-                'wound': '💔 상처',
-                'sadness': '😢 슬픔',
-                'anxiety': '😰 불안',
-                'happiness': '😊 행복',
-                'anger': '😠 화남',
-                'disgust': '🤢 혐오',
-                'fear': '😱 두려움',
-                'surprise': '😲 놀람',
-                'neutral': '😐 중립',
-                '상처': '💔 상처',
-                '슬픔': '😢 슬픔',
-                '불안': '😰 불안',
-                '행복': '😊 행복',
-                '화남': '😠 화남',
-                '혐오': '🤢 혐오',
-                '두려움': '😱 두려움',
-                '놀람': '😲 놀람',
-                '중립': '😐 중립',
-                // 필요에 따라 다른 감정들도 추가
+                'wound': '💔 상처', 'sadness': '😢 슬픔', 'anxiety': '😰 불안',
+                'happiness': '😊 행복', 'anger': '😠 화남', 'disgust': '🤢 혐오',
+                'fear': '😱 두려움', 'surprise': '😲 놀람', 'neutral': '😐 중립',
+                '상처': '💔 상처', '슬픔': '😢 슬픔', '불안': '😰 불안',
+                '행복': '😊 행복', '화남': '😠 화남', '혐오': '🤢 혐오',
+                '두려움': '😱 두려움', '놀람': '😲 놀람', '중립': '😐 중립'
             };
             
-            // 일기 내용 HTML 생성
-            let html = `
-                <div class="diary-text">
-                    ${diary.todayDiary}
-                </div>
-            `;
+            // --- 📍 스트리밍 수신을 위해 로직 변경 ---
             
-            if (diary.advice) {
-                html += `
-                    <div class="diary-advice">
-                        💡 ${diary.advice}
-                    </div>
+            // 1. (Stream Start) 일기 텍스트(diary.todayDiary)가 오면, 기존 내용 삭제
+            if (data.todayDiary) {
+                diaryContentDiv.innerHTML = `
+                    <div class="diary-text">${data.todayDiary}</div>
                 `;
             }
-            
-            if (diary.emotionData && diary.emotionData.length > 0) {
-                html += `<div class="diary-emotions">`;
-                diary.emotionData.forEach(emotion => {
-                    const emotionName = emotion.emotion || emotion.type || '알 수 없음'; // 'emotion' 또는 'type' 필드 사용
-                    const emotionValue = Math.round(emotion.value || emotion.percentage || 0); // 'value' 또는 'percentage' 필드 사용
-                    const displayLabel = emotionLabels[emotionName] || emotionName; // 매핑된 라벨 또는 원본 이름 사용
-                    html += `<span class="emotion-tag">${displayLabel} (${emotionValue}%)</span>`;
-                });
-                html += `</div>`;
+
+            // 2. (Stream Chunk) 일기 텍스트 '조각'이 오면, 이어붙이기
+            if (data.diaryChunk) {
+                let diaryTextDiv = diaryContentDiv.querySelector('.diary-text');
+                if (!diaryTextDiv) {
+                    // 혹시 div가 없으면 새로 만듦
+                    diaryContentDiv.innerHTML = '<div class="diary-text"></div>';
+                    diaryTextDiv = diaryContentDiv.querySelector('.diary-text');
+                }
+                diaryTextDiv.innerHTML += data.diaryChunk;
             }
             
-            diaryContentDiv.innerHTML = html;
+            // 3. (Analysis) 조언(data.advice)이 오면, 찾아서 추가 (없으면 새로 만듦)
+            if (data.advice) {
+                let adviceDiv = diaryContentDiv.querySelector('.diary-advice');
+                if (!adviceDiv) {
+                    adviceDiv = document.createElement('div');
+                    adviceDiv.className = 'diary-advice';
+                    diaryContentDiv.appendChild(adviceDiv);
+                }
+                adviceDiv.innerHTML = `💡 ${data.advice}`;
+            }
+            
+            // 4. (Analysis) 감정(data.emotionData)이 오면, 찾아서 추가 (없으면 새로 만듦)
+            if (data.emotionData && data.emotionData.length > 0) {
+                let emotionsDiv = diaryContentDiv.querySelector('.diary-emotions');
+                if (!emotionsDiv) {
+                    emotionsDiv = document.createElement('div');
+                    emotionsDiv.className = 'diary-emotions';
+                    diaryContentDiv.appendChild(emotionsDiv);
+                }
+                
+                let emotionHtml = '';
+                data.emotionData.forEach(emotion => {
+                    const emotionName = emotion.emotion || emotion.type || '알 수 없음';
+                    const emotionValue = Math.round(emotion.value || emotion.percentage || 0);
+                    const displayLabel = emotionLabels[emotionName] || emotionName;
+                    emotionHtml += `<span class="emotion-tag">${displayLabel} (${emotionValue}%)</span>`;
+                });
+                emotionsDiv.innerHTML = emotionHtml;
+            }
+            // --- 📍 로직 변경 끝 ---
         }
 
         // 서버 연결
@@ -395,7 +405,6 @@
 
             addLog('서버 연결 시도 중...', 'info');
             
-            // Socket.IO 연결 (video 네임스페이스)
             socket = io('http://localhost:3000/video', {
                 transports: ['websocket', 'polling'],
             });
@@ -437,7 +446,7 @@
             socket.on('video-frame-display', (data) => {
                 stats.framesReceived++;
                 updateStats();
-                addLog(`📥 프레임 수신: ${data.frameId}`, 'info');
+                // addLog(`📥 프레임 수신: ${data.frameId}`, 'info'); // 로그가 너무 많아 주석 처리
                 displayFrame(data.frameData);
             });
 
@@ -448,30 +457,37 @@
                 addLog(`🤖 AI 분석: 감정=[${emotions}]`, 'success');
             });
 
-            // 📍 [수정] 'realtime-diary' 수신부에 레이턴시 로직 추가
-            socket.on('realtime-diary', (data) => {
-                
-                // --- 📍 [추가] 레이턴시 측정 시작 ---
-                const now = Date.now();
-                if (lastDiaryReceiveTime) {
-                    const timeSinceLast = now - lastDiaryReceiveTime;
-                    addLog(`[LATENCY]  (4)  일기 수신 (이전 일기로부터 ${timeSinceLast}ms)`, 'debug');
-                } else {
-                    addLog(`[LATENCY]  (4)  첫 번째 일기 수신`, 'debug');
-                }
-                lastDiaryReceiveTime = now;
-                // --- 📍 레이턴시 측정 끝 ---
+            // 📍 [수정] 스트리밍 이벤트 리스너로 변경
+            
+            // 1. 일기 스트림 시작 (기존 텍스트 지우기)
+            socket.on('diary-stream-start', () => {
+                addLog(`[LATENCY] (4) 일기 스트림 시작. (첫 토큰 수신 대기)`, 'debug');
+                const diaryContentDiv = document.getElementById('diaryContent');
+                diaryContentDiv.innerHTML = '<div class="diary-text"></div>'; // 텍스트 영역 리셋
+            });
 
-                if (data && data.todayDiary) { 
-                    addLog(`📝 실시간 일기 수신: ${data.todayDiary.substring(0, 30)}...`, 'success');
-                    updateDiaryDisplay(data); 
-                } else {
-                    addLog('⚠️ 수신된 일기 데이터 형식이 잘못되었습니다.', 'warning');
-                    console.warn('Invalid diary data received:', data);
+            // 2. 일기 스트림 '조각' 수신 (타자기 효과)
+            socket.on('diary-stream-chunk', (textChunk) => {
+                const diaryTextDiv = document.querySelector('.diary-text');
+                if (diaryTextDiv) {
+                    diaryTextDiv.innerHTML += textChunk;
                 }
             });
 
-            // ❌ 'final-diary' 및 'stt-transcript' 리스너 제거 (단순화)
+            // 3. 일기 스트림 종료 (타임스탬프 갱신)
+            socket.on('diary-stream-end', () => {
+                addLog(`[LATENCY] (4) 일기 스트림 종료.`, 'debug');
+                const diaryTimestampDiv = document.getElementById('diaryTimestamp');
+                diaryTimestampDiv.textContent = `마지막 업데이트: ${new Date().toLocaleTimeString()}`;
+            });
+
+            // 4. 일기 분석(조언/감정) 결과 수신
+            socket.on('diary-analysis', (data) => {
+                addLog(`[LATENCY] (4) 조언/감정 데이터 수신.`, 'debug');
+                // updateDiaryDisplay를 재활용하여 조언과 감정 태그만 추가
+                updateDiaryDisplay(data); 
+            });
+
 
             socket.on('video-stream-error', (data) => {
                 addLog(`❌ 스트림 에러: ${data.error}`, 'error');
@@ -491,14 +507,13 @@
             try {
                 addLog('📹🎤 카메라 및 마이크 접근 중...', 'info');
                 
-                // 사용자 카메라 및 마이크 접근
                 localStream = await navigator.mediaDevices.getUserMedia({
                     video: { 
                         width: { ideal: 640 }, 
                         height: { ideal: 480 }, 
                         frameRate: { ideal: 30 }
                     },
-                    audio: true // 음성 활성화
+                    audio: true
                 });
                 
                 localVideo.srcObject = localStream;
@@ -512,27 +527,23 @@
                     addLog('⚠️ 오디오 트랙을 찾을 수 없습니다.', 'warning');
                 }
 
-                // 세션 ID 생성
                 sessionId = 'session_' + Date.now() + '_' + Math.random().toString(36).substr(2, 9);
                 
-                // 스트림 시작 요청
                 socket.emit('start-video-stream', {
                     sessionId: sessionId,
-                    userId: '6a264847-588f-4dbf-9aaa-a8550a67f2fa', // 실제 UUID 사용
+                    userId: '6a264847-588f-4dbf-9aaa-a8550a67f2fa',
                     quality: {
                         width: 640,
                         height: 480,
                         frameRate: 30,
                         bitrate: 1000
                     },
-                    enableAudio: true, // 음성 활성화
+                    enableAudio: true,
                     recordingEnabled: false,
                     aiProcessingEnabled: true
                 });
 
-                // 프레임 전송 시작
                 startFrameCapture();
-                // 음성 전송 시작
                 startAudioCapture();
                 
             } catch (error) {
@@ -555,10 +566,6 @@
                     const frameData = canvas.toDataURL('image/jpeg', 0.7).split(',')[1];
                     
                     const frameId = 'frame_' + Date.now() + '_' + frameSequence;
-                    
-                    // --- 📍 [추가] 레이턴시 로그 ---
-                    // addLog(`[LATENCY] (0) Video frame 전송 시작`, 'debug'); // 너무 많으므로 주석 처리
-                    // --- 📍 레이턴시 로그 끝 ---
                     
                     socket.emit('video-frame', {
                         sessionId: sessionId,
