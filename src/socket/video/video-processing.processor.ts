@@ -31,6 +31,14 @@ export class VideoProcessingProcessor {
     const outputPath = `/tmp/output-${Date.now()}.mp4`;
 
     try {
+      // 기존 임시 디렉토리 및 파일 정리 (시작 시)
+      if (fs.existsSync(tempDir)) {
+        fs.rmSync(tempDir, { recursive: true, force: true });
+      }
+      if (fs.existsSync(outputPath)) {
+        fs.unlinkSync(outputPath);
+      }
+
       if (!fs.existsSync(tempDir)) {
         fs.mkdirSync(tempDir, { recursive: true });
       }
@@ -43,15 +51,16 @@ export class VideoProcessingProcessor {
 
       const ffmpegCommand = [
         'ffmpeg',
-        '-y',
-        '-r 10',
-        `-i ${tempDir}/frame_%04d.jpg`,
-        '-c:v libx264',
-        '-pix_fmt yuv420p',
-        '-b:v 3M',
-        '-crf 15',
-        '-preset fast',
-        outputPath
+        '-y', // 덮어쓰기
+        '-r 10', // 10fps (초당 10프레임)
+        `-i ${tempDir}/frame_%04d.jpg`, // 입력 파일 패턴
+        '-c:v libx264', // H.264 코덱
+        '-pix_fmt yuv420p', // 픽셀 포맷
+        '-movflags +faststart', // 웹 최적화
+        '-b:v 3M', // 비디오 비트레이트
+        '-crf 15', // 품질
+        '-preset fast', // 인코딩 속도 프리셋
+        outputPath // 출력 파일
       ].join(' ');
       
       const { stdout, stderr } = await execAsync(ffmpegCommand);
@@ -82,8 +91,10 @@ export class VideoProcessingProcessor {
         startTimestamp,
         endTimestamp
       );
+      this.logger.debug(`[VideoProcessingProcessor] AI Response: ${JSON.stringify(aiResponse)}`);
       
       if (aiResponse && aiResponse.emotions && aiResponse.emotions.length > 0) {
+        this.logger.debug(`[VideoProcessingProcessor] AI Response Emotions: ${JSON.stringify(aiResponse.emotions)}`);
         await this.videoService.generateRealtimeDiaryFromEmotion(sessionId, aiResponse.emotions);
       }
       

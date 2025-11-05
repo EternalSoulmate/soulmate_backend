@@ -1,5 +1,3 @@
-version: "3.9"
-
 services:
   app:
     container_name: soulmate
@@ -30,8 +28,8 @@ services:
       GOOGLE_CLOUD_PROJECT_ID: ${GOOGLE_CLOUD_PROJECT_ID:-responsive-ray-476506-p5}
       GOOGLE_CLOUD_KEYFILE_PATH: /usr/src/app/responsive-ray-476506-p5-1e58509091ca.json
     volumes:
-      - .:/usr/src/app
-      - /usr/src/app/node_modules
+      - .:/usr/src/app:cached # 일관성 및 성능 향상
+      # - /usr/src/app/node_modules # node_modules를 별도로 마운트하여 내부에서 관리 (주석 처리 또는 제거)
       - ${LOG_PATH:-./logs}:/usr/src/app/logs
       - ./responsive-ray-476506-p5-1e58509091ca.json:/usr/src/app/responsive-ray-476506-p5-1e58509091ca.json
     networks:
@@ -50,7 +48,7 @@ services:
       POSTGRES_PASSWORD: ${DB_PASSWORD:-postgres}
       POSTGRES_DB: ${DB_NAME:-soulmate}
     volumes:
-      - postgres_data:/var/lib/postgresql/data
+      - postgres_data:/var/lib/postgresql/data # ⬅️ DB 데이터는 유지
     networks:
       - soulmate_network
     restart: always
@@ -61,8 +59,9 @@ services:
     ports:
       - "${REDIS_LOCAL_PORT:-6380}:6379"
     command: redis-server --requirepass ${REDIS_PASSWORD:-redis_password}
-    volumes:
-      - redis_data:/data
+    # [수정] 'volumes:' 블록 전체를 삭제 (또는 주석 처리)
+    # volumes:
+    #   - redis_data:/data
     networks:
       - soulmate_network
 
@@ -72,4 +71,3 @@ networks:
 
 volumes:
   postgres_data:
-  redis_data:

@@ -73,7 +73,7 @@ export class DiariesService {
       this.logger.debug(`[DiariesService] 기존 일기 업데이트 완료: ${findTodaysDiary.id}`);
       return { ...findTodaysDiary, ...createDiaryDto, date: new Date(createDiaryDto.date), id: findTodaysDiary.id } 
     }
-    
+
     const diary = await this.diariesRepository.createDiary(
       userId,
       createDiaryDto
@@ -82,7 +82,7 @@ export class DiariesService {
     if (!diary) {
       throw DiariesException.DiaryNotCreated();
     }
-    
+
     this.logger.debug(`[DiariesService] 새로운 일기 생성 완료: ${diary.id}`);
     return diary;
   }

@@ -8,6 +8,10 @@ import { HttpErrorFilter } from "./common/exceptions/http-exception.filter";
 import { IoAdapter } from "@nestjs/platform-socket.io";
 import { NestExpressApplication } from "@nestjs/platform-express";
 import { join } from "path";
+import { createBullBoard } from '@bull-board/api';
+import { BullAdapter } from '@bull-board/api/bullAdapter';
+import { ExpressAdapter } from '@bull-board/express';
+import { getQueueToken } from '@nestjs/bull';
 
 async function bootstrap() {
   const app = await NestFactory.create<NestExpressApplication>(AppModule, {
@@ -60,6 +64,21 @@ async function bootstrap() {
 
   const document = SwaggerModule.createDocument(app, config);
   SwaggerModule.setup("api", app, document);
+
+  // Bull Board 설정
+  const serverAdapter = new ExpressAdapter();
+  serverAdapter.setBasePath('/queues'); // Bull Board 대시보드 URL 경로
+
+  // 'video-processing' 큐 인스턴스 가져오기
+  const videoQueue = app.get(getQueueToken('video-processing'));
+
+  createBullBoard({
+    queues: [new BullAdapter(videoQueue)],
+    serverAdapter,
+  });
+
+  // Express 앱에 Bull Board 미들웨어 추가
+  app.use('/queues', serverAdapter.getRouter());
 
   const port = process.env.PORT ? parseInt(process.env.PORT) : 3000;
   await app.listen(port, "0.0.0.0");

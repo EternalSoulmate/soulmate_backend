@@ -3,6 +3,9 @@ FROM node:20-alpine AS development
 
 WORKDIR /usr/src/app
 
+# FFmpeg가 root 권한으로 실행되도록 설정
+USER root
+
 # 빌드 도구 및 FFmpeg 설치
 RUN apk add --no-cache python3 make g++ git curl ffmpeg
 

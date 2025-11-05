@@ -255,6 +255,7 @@
         let durationInterval = null;
         let mediaRecorder = null;
         let audioContext = null;
+        let lastDiaryReceiveTime = null; // 📍 [추가] 마지막 일기 수신 시간 기록용
 
         // 통계 변수
         let stats = {
@@ -333,15 +334,27 @@
             const now = new Date();
             diaryTimestampDiv.textContent = `마지막 업데이트: ${now.toLocaleTimeString()}`;
             
-            // 감정 타입 이모지 매핑
-            const emotionEmojis = {
-                1: '😊 행복',
-                2: '😲 놀람',
-                3: '😠 화남',
-                4: '😢 슬픔',
-                5: '🤢 혐오',
-                6: '😡 증오',
-                7: '😰 두려움'
+            // 감정 라벨 매핑 (LLM 응답의 문자열 감정 이름을 처리하도록 수정)
+            const emotionLabels = {
+                'wound': '💔 상처',
+                'sadness': '😢 슬픔',
+                'anxiety': '😰 불안',
+                'happiness': '😊 행복',
+                'anger': '😠 화남',
+                'disgust': '🤢 혐오',
+                'fear': '😱 두려움',
+                'surprise': '😲 놀람',
+                'neutral': '😐 중립',
+                '상처': '💔 상처',
+                '슬픔': '😢 슬픔',
+                '불안': '😰 불안',
+                '행복': '😊 행복',
+                '화남': '😠 화남',
+                '혐오': '🤢 혐오',
+                '두려움': '😱 두려움',
+                '놀람': '😲 놀람',
+                '중립': '😐 중립',
+                // 필요에 따라 다른 감정들도 추가
             };
             
             // 일기 내용 HTML 생성
@@ -362,8 +375,10 @@
             if (diary.emotionData && diary.emotionData.length > 0) {
                 html += `<div class="diary-emotions">`;
                 diary.emotionData.forEach(emotion => {
-                    const emotionLabel = emotionEmojis[emotion.emotion] || `감정 ${emotion.emotion}`;
-                    html += `<span class="emotion-tag">${emotionLabel}</span>`;
+                    const emotionName = emotion.emotion || emotion.type || '알 수 없음'; // 'emotion' 또는 'type' 필드 사용
+                    const emotionValue = Math.round(emotion.value || emotion.percentage || 0); // 'value' 또는 'percentage' 필드 사용
+                    const displayLabel = emotionLabels[emotionName] || emotionName; // 매핑된 라벨 또는 원본 이름 사용
+                    html += `<span class="emotion-tag">${displayLabel} (${emotionValue}%)</span>`;
                 });
                 html += `</div>`;
             }
@@ -381,7 +396,7 @@
             addLog('서버 연결 시도 중...', 'info');
             
             // Socket.IO 연결 (video 네임스페이스)
-            socket = io('https://soulmate.kro.kr/video', {
+            socket = io('http://localhost:3000/video', {
                 transports: ['websocket', 'polling'],
             });
             
@@ -433,10 +448,27 @@
                 addLog(`🤖 AI 분석: 감정=[${emotions}]`, 'success');
             });
 
-            // 🆕 실시간 일기 이벤트 리스너 (단순화된 버전)
-            socket.on('realtime-diary', (diary) => {
-                addLog(`📝 실시간 일기 수신: ${diary.todayDiary.substring(0, 30)}...`, 'success');
-                updateDiaryDisplay(diary);
+            // 📍 [수정] 'realtime-diary' 수신부에 레이턴시 로직 추가
+            socket.on('realtime-diary', (data) => {
+                
+                // --- 📍 [추가] 레이턴시 측정 시작 ---
+                const now = Date.now();
+                if (lastDiaryReceiveTime) {
+                    const timeSinceLast = now - lastDiaryReceiveTime;
+                    addLog(`[LATENCY]  (4)  일기 수신 (이전 일기로부터 ${timeSinceLast}ms)`, 'debug');
+                } else {
+                    addLog(`[LATENCY]  (4)  첫 번째 일기 수신`, 'debug');
+                }
+                lastDiaryReceiveTime = now;
+                // --- 📍 레이턴시 측정 끝 ---
+
+                if (data && data.todayDiary) { 
+                    addLog(`📝 실시간 일기 수신: ${data.todayDiary.substring(0, 30)}...`, 'success');
+                    updateDiaryDisplay(data); 
+                } else {
+                    addLog('⚠️ 수신된 일기 데이터 형식이 잘못되었습니다.', 'warning');
+                    console.warn('Invalid diary data received:', data);
+                }
             });
 
             // ❌ 'final-diary' 및 'stt-transcript' 리스너 제거 (단순화)
@@ -523,10 +555,15 @@
                     const frameData = canvas.toDataURL('image/jpeg', 0.7).split(',')[1];
                     
                     const frameId = 'frame_' + Date.now() + '_' + frameSequence;
+                    
+                    // --- 📍 [추가] 레이턴시 로그 ---
+                    // addLog(`[LATENCY] (0) Video frame 전송 시작`, 'debug'); // 너무 많으므로 주석 처리
+                    // --- 📍 레이턴시 로그 끝 ---
+                    
                     socket.emit('video-frame', {
                         sessionId: sessionId,
                         frameId: frameId,
-                        timestamp: Date.now(),
+                        timestamp: Date.now(), // 📍 (0번) 이 시간이 '전송 시작 시간'입니다.
                         frameData: frameData,
                         sequenceNumber: frameSequence++
                     });
@@ -537,7 +574,7 @@
             }, 100); // 100ms마다 (10fps)
         }
 
-        // 음성 캡처 및 전송 (v2의 개선된 방식)
+        // 📍 [수정됨] 음성 캡처 및 전송 (v3 - 매번 새 파일로 만드는 수정 버전)
         function startAudioCapture() {
             try {
                 const audioTrack = localStream.getAudioTracks()[0];
@@ -546,15 +583,12 @@
                     return;
                 }
 
-                // ❗️ [수정] 오디오 트랙만 포함하는 새로운 MediaStream 생성
                 const audioOnlyStream = new MediaStream([audioTrack]);
 
-                addLog('🎤 음성 캡처 시작 (10초 단위 전송)', 'info');
+                addLog('🎤 음성 캡처 시작 (10초 단위 *새 파일* 전송)', 'info');
 
                 const opusSupported = MediaRecorder.isTypeSupported('audio/webm;codecs=opus');
                 const webmSupported = MediaRecorder.isTypeSupported('audio/webm');
-                addLog(`ℹ️ MediaRecorder 지원 확인: audio/webm;codecs=opus = ${opusSupported}, audio/webm = ${webmSupported}`, 'debug');
-
                 const mimeTypeToUse = opusSupported ? 'audio/webm;codecs=opus' : (webmSupported ? 'audio/webm' : '');
 
                 if (!mimeTypeToUse) {
@@ -568,14 +602,12 @@
                 });
 
                 mediaRecorder.ondataavailable = (event) => {
-                    addLog(`🎤 [클라이언트] ondataavailable 발생, 데이터 크기: ${event.data.size} bytes`, 'debug'); // 데이터 크기 로그 추가
-                    if (event.data.size > 4000) { // 너무 작은 블랍 필터
+                    addLog(`🎤 [클라이언트] ondataavailable 발생, 데이터 크기: ${event.data.size} bytes`, 'debug');
+                    if (event.data.size > 100) { // 📍 100바이트 필터
                         const reader = new FileReader();
                         reader.onloadend = () => {
-                            const fullDataUrl = reader.result; // as string 제거
-                            // ❗️ [추가] fullDataUrl의 전체 내용 로깅
-                            addLog(`🎤 [클라이언트] raw fullDataUrl: ${fullDataUrl.substring(0, 200)}... (길이: ${fullDataUrl.length})`, 'debug');
-
+                            const fullDataUrl = reader.result; 
+                            
                             let base64Audio = '';
                             const base64Prefix = 'base64,';
                             const prefixIndex = fullDataUrl.indexOf(base64Prefix);
@@ -583,37 +615,51 @@
                             if (prefixIndex > -1) {
                                 base64Audio = fullDataUrl.substring(prefixIndex + base64Prefix.length);
                             } else {
-                                // 'base64,' 프리픽스를 찾을 수 없을 경우 전체를 base64로 간주 (방어적 코드)
                                 base64Audio = fullDataUrl;
                                 addLog('⚠️ data URL에서 \'base64,\' 프리픽스를 찾을 수 없어 전체를 base64로 사용합니다.', 'warning');
                             }
                             
-                            addLog(`🎤 [클라이언트] extracted base64Audio 길이: ${base64Audio.length}, 내용 시작: ${base64Audio.substring(0, 50)}...`, 'debug');
-                            
                             const audioFrameId = 'audio_' + Date.now() + '_' + audioSequence;
-                            addLog(`🎤 클라이언트에서 'audio-frame' 전송 시도: ${audioFrameId}`, 'debug'); // 클라이언트 emit 로그 추가
+                            
+                            // --- 📍 [추가] 레이턴시 로그 ---
+                            addLog(`[LATENCY] (0) Audio frame 전송 시작`, 'debug');
+                            // --- 📍 레이턴시 로그 끝 ---
+
+                            addLog(`🎤 클라이언트에서 'audio-frame' 전송 시도: ${audioFrameId}`, 'debug'); 
                             socket.emit('audio-frame', {
                                 sessionId: sessionId,
                                 frameId: audioFrameId,
-                                timestamp: Date.now(),
+                                timestamp: Date.now(), // 📍 (0번) 이 시간이 '전송 시작 시간'입니다.
                                 audioData: base64Audio,
                                 sequenceNumber: audioSequence++,
                                 format: 'webm'
                             });
-                            // 'debug' 로그로 변경 (색상 수정됨)
                             addLog(`🎤 음성 프레임 전송: ${audioFrameId}`, 'debug');
                         };
                         reader.readAsDataURL(event.data);
                     }
+                    
+                    // 📍 [수정] 데이터를 보낸 후, 녹음기를 중지합니다. (파일 완결)
+                    mediaRecorder.stop();
                 };
 
-                // 10초마다 데이터 수집
+                // 📍 [수정] 녹음기가 중지되면(파일 완결 후), 스트림이 살아있는 한 즉시 다시 시작합니다.
+                mediaRecorder.onstop = () => {
+                    addLog('🎤 [클라이언트] 녹음기 재시작...', 'debug');
+                    // localStream이 stopStreamBtn에 의해 null이 되지 않았다면 (즉, 스트리밍 중이라면)
+                    if (localStream) { 
+                        mediaRecorder.start(10000); // 다음 10초 녹음 시작
+                    }
+                };
+
+                // 10초마다 데이터 수집 (최초 시작)
                 mediaRecorder.start(10000); 
 
             } catch (error) {
                 addLog(`❌ 음성 캡처 실패: ${error.message}`, 'error');
             }
         }
+
 
         // 받은 프레임 표시
         function displayFrame(base64Data) {
@@ -641,7 +687,7 @@
             
             if (localStream) {
                 localStream.getTracks().forEach(track => track.stop());
-                localStream = null;
+                localStream = null; // 📍 [수정] localStream을 null로 설정 (onstop 재시작 방지)
                 localVideo.srcObject = null;
                 addLog('📹🎤 카메라/마이크 해제', 'warning');
             }
@@ -725,8 +771,6 @@
                 statusDiv.innerHTML = '';
             }, 3000);
         }
-
-        // 🧪 Rate Limit 테스트 함수 (제거됨 - 요청에 없었음)
     </script>
 </body>
 </html>

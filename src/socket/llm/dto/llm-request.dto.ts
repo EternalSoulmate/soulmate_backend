@@ -1,6 +1,9 @@
-import { IsString, IsEnum, IsOptional, IsNumber, IsArray, ValidateNested } from 'class-validator';
+import { IsString, IsOptional, IsNumber, IsArray, ValidateNested, IsIn } from 'class-validator';
 import { Type } from 'class-transformer';
 import { LLMProvider, PromptType } from '../type/llm.types';
+
+const LLM_PROVIDERS: LLMProvider[] = ['gemini', 'openai', 'claude'];
+const PROMPT_TYPES: PromptType[] = ['diary_summary', 'emotion_analysis', 'advice', 'conversation'];
 
 export class EmotionDataDto {
   @IsString()
@@ -11,10 +14,12 @@ export class EmotionDataDto {
 }
 
 export class LLMRequestDto {
-  @IsEnum(LLMProvider)
+  @IsString()
+  @IsIn(LLM_PROVIDERS)
   provider: LLMProvider;
 
-  @IsEnum(PromptType)
+  @IsString()
+  @IsIn(PROMPT_TYPES)
   promptType: PromptType;
 
   @IsString()

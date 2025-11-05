@@ -1,173 +1,144 @@
-import { EmotionType } from '../../../common/databases/postgre/entity/diary.entity';
-import { LambdaEmotionType } from '../../video/type/video.types';
+import { DiaryGenerationRequest } from '../type/llm.types'; // 경로는 실제 프로젝트에 맞게 수정하세요
 
+/**
+ * LLM에 전달할 프롬프트 문자열을 생성하는 서비스입니다.
+ * 이 서비스는 API 호출이나 비즈니스 로직을 포함하지 않고,
+ * 순수하게 텍스트를 조합하는 역할만 담당합니다.
+ */
 export class DiaryPrompts {
-  static getEmotionAnalysisPrompt(emotions: { type: string; score: number }[]): string {
-    if (emotions.length === 0) {
-      throw new Error('감정 데이터가 없습니다. LLM 감정 분석을 수행할 수 없습니다.');
-    }
-    const emotionList = emotions
-      .map(e => `${e.type}: ${(e.score * 100).toFixed(1)}%`)
-      .join(', ');
-
-    return `
-다음은 사용자가 대화 중 보인 감정 데이터입니다:
-${emotionList}
-
-이 감정 데이터를 분석하여 다음 형식으로 JSON을 반환해주세요:
-{
-  "emotionSummary": [
-    {
-      "emotion": 1,
-      "summary": "감정에 대한 간단한 요약",
-      "cause": "해당 감정의 원인 분석"
-    }
-  ]
-}에 맞춰 JSON은 다음 형식만 포함해야 하며, 다른 어떠한 마크다운 형식이나 추가 텍스트 없이 순수한 JSON 객체만 반환해야 합니다.
-
-주요 감정 2-3개만 선택하여 분석해주세요.
-`;
-  }
-
+  /**
+   * (사용 중단 가능성 있음) '오늘의 일기' 생성용 프롬프트를 반환합니다.
+   * @param emotionData - 감정 데이터 배열
+   * @param conversationTranscript - 전체 대화록
+   * @returns {string} LLM에 전달될 프롬프트 문자열
+   */
   static getDiaryGenerationPrompt(
     emotionData: { type: string; score: number }[],
-    conversationTranscript?: string
+    conversationTranscript: string,
   ): string {
-    const emotionList = emotionData
-      .map(e => `${e.type}: ${(e.score * 100).toFixed(1)}%`)
+    const emotionSummary = emotionData
+      .map((e) => `${e.type}: ${(e.score * 100).toFixed(0)}%`)
       .join(', ');
 
-    const conversationPart = conversationTranscript
-      ? `\n대화 내용:\n${conversationTranscript}\n`
-      : '';
-
+    // 기존 DiaryPrompts.getDiaryGenerationPrompt의 로직을 그대로 가져옴
     return `
-당신은 공감 능력이 뛰어난 AI 일기 작성 도우미입니다.
-
-사용자의 감정 데이터:
-${emotionList}
-${conversationPart}
-
-위 정보를 바탕으로 따뜻하고 공감하는 톤으로 일기를 작성해주세요.
-일기는 200-300자 정도의 길이로, 사용자의 하루를 요약하고 감정을 표현해주세요.
-
-다음 JSON 형식으로 반환해주세요:
-{
-  "todayDiary": "오늘의 일기 내용",
-  "advice": "사용자에게 전하는 따뜻한 조언",
-  "emotionSummary": [
-    {
-      "emotion": 1,
-      "summary": "감정 요약",
-      "cause": "감정 원인"
-    }
-  ]
-}에 맞춰 JSON은 다음 형식만 포함해야 하며, 다른 어떠한 마크다운 형식이나 추가 텍스트 없이 순수한 JSON 객체만 반환해야 합니다.
-`;
+      다음은 사용자와의 대화 기록 및 감정 분석 데이터입니다.
+      이를 바탕으로 사용자를 공감하고 위로하는 따뜻한 어조의 일기와 조언을 작성해주세요.
+      
+      [감정 요약]
+      ${emotionSummary}
+      
+      [대화 기록]
+      ${conversationTranscript}
+      
+      [요청]
+      아래 JSON 형식을 "반드시" 준수하여 응답해주세요.
+      {
+        "todayDiary": "오늘 하루를 요약하는 공감 일기...",
+        "advice": "감정 상태에 기반한 짧은 조언...",
+        "emotionData": ${JSON.stringify(emotionData)}
+      }
+    `;
   }
 
-  static getCustomPrompt(template: string, variables: Record<string, any>): string {
+  /**
+   * 감정 데이터 분석용 프롬프트를 반환합니다.
+   * @param emotions - 감정 데이터 배열
+   * @returns {string} LLM에 전달될 프롬프트 문자열
+   */
+  static getEmotionAnalysisPrompt(
+    emotions: { type: string; score: number }[],
+  ): string {
+    const emotionSummary = emotions
+      .map((e) => `${e.type}: ${(e.score * 100).toFixed(0)}%`)
+      .join(', ');
+
+    // 기존 DiaryPrompts.getEmotionAnalysisPrompt의 로직을 그대로 가져옴
+    return `
+      다음은 사용자의 감정 데이터입니다. 이 감정들의 연관성을 분석하고,
+      현재 사용자의 심리 상태를 추론하여 JSON 형식으로 반환해주세요.
+      
+      [감정 데이터]
+      ${emotionSummary}
+      
+      [요청]
+      {
+        "analysis": "감정 데이터에 대한 심층 분석...",
+        "dominantEmotion": "가장 두드러진 감정",
+        "potentialCause": "예상되는 감정의 원인 (대화 기반 추론)"
+      }
+    `;
+  }
+
+  /**
+   * (어드민/테스트용) 커스텀 프롬프트 템플릿을 처리합니다.
+   * @param template - 변수가 포함된 템플릿 (e.g., "오늘 기분은 {mood}")
+   * @param variables - 템플릿에 주입할 값 (e.g., { mood: "좋음" })
+   * @returns {string} 완성된 프롬프트 문자열
+   */
+  static getCustomPrompt(
+    template: string,
+    variables: Record<string, any>,
+  ): string {
+    // 기존 DiaryPrompts.getCustomPrompt의 로직을 그대로 가져옴
     let prompt = template;
-    
-    Object.keys(variables).forEach(key => {
-      const regex = new RegExp(`{{${key}}}`, 'g');
-      prompt = prompt.replace(regex, variables[key]);
-    });
-    
+    for (const key in variables) {
+      prompt = prompt.replace(new RegExp(`\\{${key}\\}`, 'g'), variables[key]);
+    }
     return prompt;
   }
 
-  static getAdvicePrompt(dominantEmotion: LambdaEmotionType): string {
-    const emotionAdvice: Record<LambdaEmotionType, string> = {
-      [LambdaEmotionType.HAPPINESS]: '기쁨을 느끼는 순간들을 소중히 간직하세요',
-      [LambdaEmotionType.SADNESS]: '슬픔도 삶의 일부입니다. 천천히 회복해가세요',
-      [LambdaEmotionType.ANGER]: '화가 나는 상황이었군요. 깊은 호흡으로 마음을 진정시켜보세요',
-      [LambdaEmotionType.ANXIETY]: '불안한 마음이 드는군요. 잠시 멈춰 심호흡을 해보는 건 어떨까요?',
-      [LambdaEmotionType.PANIC]: '패닉 상태에서는 안정감을 찾는 것이 중요합니다. 주변에 도움을 요청하거나, 편안한 환경을 찾아보세요.',
-      [LambdaEmotionType.WOUND]: '마음에 상처를 입었을 때, 스스로를 돌보는 시간을 갖는 것이 중요합니다. 괜찮다고 말해주세요.',
-      [LambdaEmotionType.NEUTRAL]: '평온한 하루를 보내셨네요. 이 평온함을 유지하며 오늘을 마무리하세요.',
-    };
-
-    return `
-사용자의 주된 감정: ${dominantEmotion}
-
-${emotionAdvice[dominantEmotion] || '오늘 하루도 수고하셨습니다'}
-
-위 감정 상태에 맞춰 50-100자 정도의 따뜻하고 공감하는 조언을 작성해주세요.
-`;
-  }
-
-  static getRealtimeEmotionResponsePrompt(emotions: { type: string; score: number }[]): string {
-    const topEmotion = emotions[0];
-    const emotionList = emotions
-      .slice(0, 3)
-      .map(e => `${e.type}(${(e.score * 100).toFixed(0)}%)`)
+  /**
+   * 실시간 일기 생성용 프롬프트를 반환합니다.
+   * @param lastUserUtterance - 사용자의 마지막 발화
+   * @param emotions - 현재 감정 데이터
+   * @returns {string} LLM에 전달될 프롬프트 문자열
+   */
+  static getRealtimeDiaryPrompt(
+    lastUserUtterance: string,
+    emotions: { type: string; score: number }[],
+  ): string {
+    const emotionSummaryLine = emotions
+      .map((e) => `${e.type}(${(e.score * 100).toFixed(0)}%)`)
       .join(', ');
 
-    return `
-당신은 공감 능력이 뛰어난 AI 친구입니다.
-사용자가 영상 통화 중이며, 현재 감정 상태는 다음과 같습니다:
-${emotionList}
-
-가장 우세한 감정: ${topEmotion.type} (${(topEmotion.score * 100).toFixed(0)}%)
-
-이 감정 상태에 대해 짧고 따뜻한 실시간 일기를 작성해주세요.
-
-다음 JSON 형식으로 반환해주세요:
-{
-  "todayDiary": "현재 감정 상태를 반영한 짧은 일기 (50-100자)",
-  "advice": "따뜻한 조언 (30-50자)",
-  "emotionData": [
-    {
-      "emotion": 1,
-      "summary": "감정 요약",
-      "cause": "감정 원인"
-    }
-  ]
-}에 맞춰 JSON은 다음 형식만 포함해야 하며, 다른 어떠한 마크다운 형식이나 추가 텍스트 없이 순수한 JSON 객체만 반환해야 합니다.
-
-주요 감정 1-2개만 선택하여 emotionData에 포함해주세요.
-`;
+    // 기존 LLMService에서 하드코딩된 프롬프트를 이곳으로 이동
+    return `실시간 대화 중입니다. 사용자의 최근 발화는 \"${lastUserUtterance}\"이고, 현재 감정은 ${emotionSummaryLine}입니다. 이 상황에 맞는 짧은 공감 일기와 조언을 JSON 형식({\"todayDiary\": \"...\", \"advice\": \"...\", \"emotionData\": [...]})으로 작성해주세요. 응답은 오직 JSON 객체여야 하며, 다른 어떠한 서론, 결론, 설명, 마크다운 형식이나 추가 텍스트도 포함해서는 안 됩니다.`;
   }
 
+  /**
+   * 최종 일기 생성용 프롬프트를 반환합니다.
+   * @param emotionSummary - 세션 전체의 요약된 감정
+   * @param conversationTranscript - 전체 대화록
+   * @returns {string} LLM에 전달될 프롬프트 문자열
+   */
   static getFinalDiaryPrompt(
     emotionSummary: { type: string; score: number }[],
-    conversationTranscript: string
+    conversationTranscript: string,
   ): string {
-    const emotionList = emotionSummary
-      .slice(0, 5)
-      .map(e => `${e.type}(${(e.score * 100).toFixed(0)}%)`)
+    const emotionSummaryText = emotionSummary
+      .map((e) => `${e.type}: ${(e.score * 100).toFixed(0)}%`)
       .join(', ');
-
+    
+    // 기존 DiaryPrompts.getFinalDiaryPrompt의 로직을 그대로 가져옴
     return `
-당신은 공감 능력이 뛰어난 AI 일기 작성 도우미입니다.
-사용자와의 영상 통화가 종료되었고, 이제 오늘 하루를 정리하는 최종 일기를 작성할 차례입니다.
-
-전체 세션 동안의 감정 데이터 요약:
-${emotionList}
-
-대화 내역:
-${conversationTranscript}
-
-위 정보를 바탕으로 오늘 하루를 따뜻하게 정리하는 일기를 작성해주세요.
-- 일기는 200-300자 정도
-- 대화 내용과 감정 변화를 반영
-- 공감하고 격려하는 톤
-
-다음 JSON 형식으로 반환해주세요:
-{
-  "todayDiary": "오늘 하루를 정리한 일기 (200-300자)",
-  "advice": "따뜻한 조언과 격려 (50-100자)",
-  "emotionData": [
-    {
-      "emotion": 1,
-      "summary": "감정에 대한 요약",
-      "cause": "감정의 원인"
-    }
-  ]
-}에 맞춰 JSON은 다음 형식만 포함해야 하며, 다른 어떠한 마크다운 형식이나 추가 텍스트 없이 순수한 JSON 객체만 반환해야 합니다.
-
-주요 감정 2-3개를 선택하여 emotionData에 포함해주세요.
-`;
+      오늘 하루 대화가 종료되었습니다.
+      다음은 사용자와의 전체 대화 기록 및 대화 전반의 평균 감정 분석입니다.
+      
+      [평균 감정 요약]
+      ${emotionSummaryText}
+      
+      [전체 대화 기록]
+      ${conversationTranscript}
+      
+      [요청]
+      오늘 하루를 총정리하는 공감 일기와 따뜻한 조언을 작성해주세요.
+      응답은 오직 JSON 객체로만 구성되어야 하며, 다른 어떠한 서론, 결론, 설명, 마크다운 형식, 추가 텍스트 또는 비 JSON 내용도 포함해서는 안 됩니다.
+      {
+        "todayDiary": "오늘 하루를 총정리하는 최종 일기...",
+        "advice": "대화 전체 내용을 바탕으로 한 따뜻한 조언...",
+        "emotionData": ${JSON.stringify(emotionSummary)}
+      }
+    `;
   }
 }

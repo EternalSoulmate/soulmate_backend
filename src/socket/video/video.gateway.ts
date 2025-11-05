@@ -105,7 +105,7 @@ export class VideoGateway implements OnGatewayConnection, OnGatewayDisconnect, O
       if (error.name === 'BadRequestException' && error.response?.message) {
           this.logger.error(`❌ 음성 프레임 유효성 검사 실패: ${error.response.message.join(', ')}`);
       } else {
-          this.logger.error(`❌ 음성 프레임 처리 실패: ${error}`);
+      this.logger.error(`❌ 음성 프레임 처리 실패: ${error}`);
       }
       this.logger.error(`에러 스택: ${error}`);
     }

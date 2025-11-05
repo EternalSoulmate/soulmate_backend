@@ -1,15 +1,6 @@
-export enum LLMProvider {
-  GEMINI = 'gemini',
-  OPENAI = 'openai',
-  CLAUDE = 'claude',
-}
+export type LLMProvider = 'gemini' | 'openai' | 'claude';
 
-export enum PromptType {
-  DIARY_SUMMARY = 'diary_summary',
-  EMOTION_ANALYSIS = 'emotion_analysis',
-  ADVICE = 'advice',
-  CONVERSATION = 'conversation',
-}
+export type PromptType = 'diary_summary' | 'emotion_analysis' | 'advice' | 'conversation';
 
 export interface LLMConfig {
   provider: LLMProvider;
