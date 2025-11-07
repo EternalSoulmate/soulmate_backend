@@ -29,7 +29,7 @@ services:
       GOOGLE_CLOUD_KEYFILE_PATH: /usr/src/app/responsive-ray-476506-p5-1e58509091ca.json
     volumes:
       - .:/usr/src/app:cached # 일관성 및 성능 향상
-      # - /usr/src/app/node_modules # node_modules를 별도로 마운트하여 내부에서 관리 (주석 처리 또는 제거)
+      - /usr/src/app/node_modules
       - ${LOG_PATH:-./logs}:/usr/src/app/logs
       - ./responsive-ray-476506-p5-1e58509091ca.json:/usr/src/app/responsive-ray-476506-p5-1e58509091ca.json
     networks:
