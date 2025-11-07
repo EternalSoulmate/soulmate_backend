@@ -57,12 +57,11 @@ export class VideoProcessingProcessor {
         '-c:v libx264', // H.264 코덱
         '-pix_fmt yuv420p', // 픽셀 포맷
         '-movflags +faststart', // 웹 최적화
-        '-b:v 3M', // 비디오 비트레이트
-        '-crf 15', // 품질
-        '-preset fast', // 인코딩 속도 프리셋
+        '-b:v 1500k', // 비디오 비트레이트
+        '-crf 23', // 품질
+        '-preset superfast', // 인코딩 속도 프리셋
         outputPath // 출력 파일
       ].join(' ');
-      
       const { stdout, stderr } = await execAsync(ffmpegCommand);
       
       if (stderr) {
