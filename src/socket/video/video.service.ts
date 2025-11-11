@@ -503,8 +503,7 @@ export class VideoService {
       // 💡 [수정] generateRealtimeDiaryStream에 호출자 정보 전달
       await this.llmService.generateRealtimeDiaryStream(
         sessionId,
-        emotions,
-        'VideoService.generateRealtimeDiaryFromEmotion',
+        emotions
       );
       this.logger.debug(`[VideoService] Realtime Diary Stream 요청 완료`);
       
