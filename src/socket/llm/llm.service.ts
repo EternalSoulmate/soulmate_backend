@@ -21,7 +21,7 @@ export class LLMService {
   private conversationHistory = new Map<string, GeminiMessage[]>();
   
   private lastApiCallTime = 0;
-  private readonly MIN_API_CALL_INTERVAL = Number(process.env.LLM_MIN_API_CALL_INTERVAL) || 6000; 
+  private readonly MIN_API_CALL_INTERVAL = Number(process.env.LLM_MIN_API_CALL_INTERVAL) || 10000; // 💡 6초 -> 10초로 증가
   constructor(
     private readonly configService: ConfigService,
     @Inject(forwardRef(() => VideoGateway)) public readonly videoGateway: VideoGateway,
@@ -72,7 +72,7 @@ export class LLMService {
       
       const modelName = config?.model || process.env.LLM_FLASH_MODEL || 'gemini-2.0-flash-lite'; 
       const model = this.genAI.getGenerativeModel({ model: modelName, systemInstruction }); 
-      this.logger.debug(`🤖 Gemini API 호출 시작 (단발성): ${modelName}`);
+      this.logger.debug(`🤖 Gemini API 호출 시작 (단발성): ${modelName} (Session ID: ${this.currentSessionId || 'N/A'})`); // 💡 Session ID 로그 추가
       if (systemInstruction) {
         this.logger.debug(`➡️ LLM 시스템 명령어: ${systemInstruction.substring(0, 200)}...`);
       }
@@ -123,7 +123,7 @@ export class LLMService {
       
       if (timeSinceLastCall < this.MIN_API_CALL_INTERVAL) {
         const waitTime = this.MIN_API_CALL_INTERVAL - timeSinceLastCall;
-        this.logger.debug(`⏸️ Rate limiting (chat): ${waitTime}ms 대기 중...`);
+        this.logger.debug(`⏸️ Rate limiting (chat): ${waitTime}ms 대기 중... (Session ID: ${sessionId})`); // 💡 Session ID 로그 추가
         await new Promise(resolve => setTimeout(resolve, waitTime));
       }
       this.lastApiCallTime = Date.now();
@@ -367,6 +367,7 @@ export class LLMService {
 
     // --- 1차 호출: 일기 텍스트 스트리밍 ---
     try {
+      this.logger.debug(`[LLMService] (Realtime Stream) 1차 호출 시작 (Session: ${sessionId})`); // 💡 로그 추가
       const promptText = `실시간 대화 중입니다. 사용자의 최근 발화는 "${lastUserUtterance}"이고, 현재 감정은 ${emotionSummaryLine}입니다. 이 상황에 맞는 공감 일기를 작성해주세요. 응답은 오직 '일기 본문'만 포함해야 하며, 다른 어떠한 서론, 결론, 설명, 마크다운 형식이나 추가 텍스트도 포함해서는 안 됩니다.`;
       
       const streamStartTime = Date.now();
@@ -383,15 +384,22 @@ export class LLMService {
       this.videoGateway.server.to(sessionId).emit('diary-stream-end');
       const streamEndTime = Date.now();
       this.logger.debug(`[LATENCY] (3) (Stream-Text) LLM API 처리 시간: ${streamEndTime - streamStartTime}ms`);
-
+      this.logger.debug(`[LLMService] (Realtime Stream) 1차 호출 완료 (Session: ${sessionId})`); // 💡 로그 추가
     } catch (error) {
       this.logger.error(`❌ 일기 텍스트 스트리밍 실패: ${error}`);
       this.videoGateway.server.to(sessionId).emit('diary-stream-error', { error: '일기 텍스트 생성 실패' });
       return;
     }
 
+    // --- 💡 [추가] 1차 호출과 2차 호출 사이에 충분한 대기 시간 추가 ---
+    const delayBeforeSecondCall = 5000; // 5초 대기
+    this.logger.debug(`[LLMService] (Realtime Stream) 1차 호출 후 ${delayBeforeSecondCall}ms 대기 중... (Session: ${sessionId})`); // 💡 로그 추가
+    await new Promise(resolve => setTimeout(resolve, delayBeforeSecondCall));
+    // --- 💡 [추가 끝] ---
+
     // --- 2차 호출: 조언 및 감정 데이터 (JSON) ---
     try {
+      this.logger.debug(`[LLMService] (Realtime Stream) 2차 호출 시작 (Session: ${sessionId})`); // 💡 로그 추가
       const promptAdvice = `사용자의 최근 발화는 "${lastUserUtterance}"이고, 현재 감정은 ${emotionSummaryLine}입니다. 이 상황에 맞는 짧은 조언과 감정 데이터를 JSON 형식({"advice": "...", "emotionData": [...]})으로 작성해주세요. 응답은 오직 JSON 객체여야 합니다.`;
       
       const responseText = await this.callGemini(promptAdvice, {
@@ -444,12 +452,14 @@ export class LLMService {
       const systemInstruction = this.getSystemInstruction(dominantEmotion);
       
       try {
+        this.logger.debug(`[LLMService] (Final Diary) LLM 호출 시작 (Session: ${sessionId})`); // 💡 로그 추가
         responseText = await this.callGemini(prompt, {
           provider: 'gemini',
           model: process.env.LLM_FINAL_DIARY_MODEL || process.env.LLM_FLASH_MODEL || 'gemini-2.0-flash-lite',
           temperature: Number(process.env.LLM_FINAL_DIARY_TEMPERATURE) || 0.7,
           maxTokens: Number(process.env.LLM_FINAL_DIARY_MAX_TOKENS) || 1000,
         }, systemInstruction);
+        this.logger.debug(`[LLMService] (Final Diary) LLM 호출 완료 (Session: ${sessionId})`); // 💡 로그 추가
         this.logger.debug(`[LLMService] LLM Raw Response Text: ${responseText?.substring(0, 1000)}`);
       } catch (llmError: any) {
         this.logger.error(`LLM 호출 실패 (generateFinalDiary): ${llmError?.message || llmError}`);
@@ -524,5 +534,11 @@ export class LLMService {
       score: scores.reduce((a, b) => a + b, 0) / scores.length,
     }));
     return summarized.sort((a, b) => b.score - a.score);
+  }
+  // 💡 Session ID를 로깅하기 위해 추가
+  private currentSessionId: string | undefined;
+
+  public setCurrentSessionId(sessionId: string): void {
+    this.currentSessionId = sessionId;
   }
 }

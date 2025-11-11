@@ -306,6 +306,7 @@ export class VideoService {
     try {
       const userId = metadata?.userId;
       if (userId) {
+        this.llmService.setCurrentSessionId(sessionId); // 💡 [추가] 최종 일기 생성 전 세션 ID 설정
         await this.generateAndSaveFinalDiary(sessionId, userId);
       } else {
         this.logger.warn(
@@ -495,9 +496,9 @@ export class VideoService {
     sessionId: string,
     emotions: EmotionScore[],
   ): Promise<any> {
-    // ... (이하 동일, 내용 생략) ...
     this.logger.debug(`[VideoService] generateRealtimeDiaryFromEmotion called for sessionId: ${sessionId}, emotions: ${JSON.stringify(emotions)}`);
     try {
+      this.llmService.setCurrentSessionId(sessionId); // 💡 [추가] 실시간 일기 생성 전 세션 ID 설정
       await this.llmService.generateRealtimeDiaryStream(sessionId, emotions);
       this.logger.debug(`[VideoService] Realtime Diary Stream 요청 완료`);
       
