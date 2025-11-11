@@ -139,9 +139,10 @@ export class DiaryPrompts {
         "advice": "대화 전체 내용을 바탕으로 한 따뜻한 조언...",
         "emotionData": [
           {
-            "emotion": "감정의 타입 (예: happiness, sadness)",
-            "summary": "해당 감정에 대한 LLM의 짧은 요약 (한국어)",
-            "cause": "해당 감정의 원인 또는 관련 대화 내용 (한국어)"
+            "emotion": "람다에서 분석된 감정의 타입 (예: happiness, sadness, wound)",
+            "score": "람다에서 분석된 감정의 점수 (0-100 사이의 숫자)",
+            "summary": "해당 감정이 오늘 하루 대화에 어떻게 나타났는지에 대한 LLM의 짧은 요약 (한국어, 필수)",
+            "cause": "해당 감정의 주요 원인 또는 관련 대화 내용 (한국어, 필수)"
           }
         ]
       }
