@@ -598,6 +598,10 @@ export class VideoService {
               scoreText = `${llmEmotion.summary}`;
             } else if (llmEmotion.weight !== undefined) {
               scoreText = `${Number(llmEmotion.weight).toFixed(2)}점 감지`;
+            } else if (llmEmotion.score !== undefined) { // 💡 score 필드도 처리
+              scoreText = `${Number(llmEmotion.score * 100).toFixed(0)}% 감지`; // 백분율로 변환
+            } else if (llmEmotion.percentage !== undefined) { // 💡 percentage 필드 처리
+              scoreText = `${Number(llmEmotion.percentage).toFixed(0)}% 감지`;
             }
 
             return {

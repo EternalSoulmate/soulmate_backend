@@ -274,7 +274,8 @@ export class LLMService {
       .join('\n\n');
   }
   async generateDiary(
-    request: DiaryGenerationRequest
+    request: DiaryGenerationRequest,
+    callerInfo: string = 'Unknown', // 💡 호출자 정보 파라미터 추가
   ): Promise<DiaryGenerationResponse> {
     // ... (이하 동일, 내용 생략) ...
     let responseText: string | undefined;
@@ -289,10 +290,10 @@ export class LLMService {
       try {
         responseText = await this.callGemini(prompt, {
           provider: 'gemini',
-          model: process.env.LLM_DIARY_MODEL || process.env.LLM_FLASH_MODEL || 'gemini-2.5-flash-lite', 
+          model: process.env.LLM_DIARY_MODEL || process.env.LLM_FLASH_MODEL || 'gemini-2.0-flash-lite', 
           temperature: Number(process.env.LLM_DIARY_TEMPERATURE) || 0.8,
           maxTokens: Number(process.env.LLM_DIARY_MAX_TOKENS) || 2000,
-        }, systemInstruction, 'generateDiary'); // 💡 호출자 정보 전달
+        }, systemInstruction, callerInfo); // 💡 호출자 정보 전달
       } catch (llmError: any) {
         this.logger.error(`LLM 호출 실패 (generateDiary): ${llmError?.message || llmError}`);
         throw llmError;
@@ -318,7 +319,8 @@ export class LLMService {
     }
   }
   async analyzeEmotions(
-    emotions: { type: string; score: number }[]
+    emotions: { type: string; score: number }[],
+    callerInfo: string = 'Unknown', // 💡 호출자 정보 파라미터 추가
   ): Promise<any> {
     // ... (이하 동일, 내용 생략) ...
     let responseText: string | undefined;
@@ -332,8 +334,8 @@ export class LLMService {
       const systemInstruction = this.getSystemInstruction(dominantEmotion);
       try {
         responseText = await this.callGemini(prompt, {
-          model: process.env.LLM_EMOTION_MODEL || process.env.LLM_FLASH_MODEL || 'gemini-2.5-flash-lite',
-        }, systemInstruction, 'analyzeEmotions'); // 💡 호출자 정보 전달
+          model: process.env.LLM_EMOTION_MODEL || process.env.LLM_FLASH_MODEL || 'gemini-2.0-flash-lite',
+        }, systemInstruction, callerInfo); // 💡 호출자 정보 전달
       } catch (llmError: any) {
         this.logger.error(`LLM 호출 실패 (analyzeEmotions): ${llmError?.message || llmError}`);
         throw llmError;
@@ -382,7 +384,8 @@ export class LLMService {
 
   async generateRealtimeDiaryStream(
     sessionId: string,
-    emotions: { type: string; score: number }[]
+    emotions: { type: string; score: number }[],
+    callerInfo: string = 'Unknown', // 💡 호출자 정보 파라미터 추가
   ): Promise<void> {
     // ... (이하 동일, 내용 생략) ...
     if (!emotions || emotions.length === 0) {
@@ -480,7 +483,8 @@ export class LLMService {
 
   async generateFinalDiary(
     sessionId: string,
-    allEmotions: { type: string; score: number }[]
+    allEmotions: { type: string; score: number }[],
+    callerInfo: string = 'Unknown', // 💡 호출자 정보 파라미터 추가
   ): Promise<DiaryGenerationResponse> {
     let responseText: string | undefined;
     try {
