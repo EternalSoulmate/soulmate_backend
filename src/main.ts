@@ -13,6 +13,14 @@ import { BullAdapter } from '@bull-board/api/bullAdapter';
 import { ExpressAdapter } from '@bull-board/express';
 import { getQueueToken } from '@nestjs/bull';
 
+// Node.js 프로세스의 환경 변수를 통해 타임존 설정 (이 라인이 핵심)
+process.env.TZ = 'Asia/Seoul';
+
+// NestJS 애플리케이션 시작 전에 즉시 Node.js Date 객체 확인 (이 로그가 콘솔에 보여야 합니다!)
+console.log(`[TIMEZONE CHECK] Node.js process.env.TZ: ${process.env.TZ}`);
+console.log(`[TIMEZONE CHECK] Node.js new Date().toString(): ${new Date().toString()}`);
+console.log(`[TIMEZONE CHECK] Node.js Date.now(): ${Date.now()}`);
+
 async function bootstrap() {
   const app = await NestFactory.create<NestExpressApplication>(AppModule, {
     logger: ["error", "warn", "log", "debug"],
