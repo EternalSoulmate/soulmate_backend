@@ -450,6 +450,7 @@ export class LLMService {
           temperature: Number(process.env.LLM_FINAL_DIARY_TEMPERATURE) || 0.7,
           maxTokens: Number(process.env.LLM_FINAL_DIARY_MAX_TOKENS) || 1000,
         }, systemInstruction);
+        this.logger.debug(`[LLMService] LLM Raw Response Text: ${responseText?.substring(0, 1000)}`);
       } catch (llmError: any) {
         this.logger.error(`LLM 호출 실패 (generateFinalDiary): ${llmError?.message || llmError}`);
         this.clearConversation(sessionId);
@@ -464,10 +465,12 @@ export class LLMService {
           // 💡 [수정] string이 아닌 Date 객체 반환
           return { todayDiary: '', date: today, advice: '', emotionData: [] };
       }
+      this.logger.debug(`[LLMService] Extracted JSON Text: ${jsonText?.substring(0, 1000)}`);
       
       let parsed;
       try {
         parsed = JSON.parse(jsonText);
+        this.logger.debug(`[LLMService] Parsed LLM Response Object: ${JSON.stringify(parsed)}`);
       } catch (parseError) {
         this.logger.error(`JSON 파싱 중 에러 발생 (generateFinalDiary): ${parseError}`);
         this.logger.error(`파싱 시도 텍스트: ${jsonText.substring(0, 500)}...`);

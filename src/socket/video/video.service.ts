@@ -570,8 +570,9 @@ export class VideoService {
         await this.llmService.generateFinalDiary(sessionId, top3Emotions);
 
       this.logger.debug(
-        `[VideoService] LLM 최종 일기 생성 완료. (Date: ${finalDiary.date})`,
+        `[VideoService] LLM 최종 일기 생성 완료. (Date: ${finalDiary.date}, todayDiary Length: ${finalDiary.todayDiary.length}, advice Length: ${finalDiary.advice.length}, emotionData Count: ${finalDiary.emotionData.length})`,
       );
+      this.logger.debug(`[VideoService] LLM Final Diary Raw Object: ${JSON.stringify(finalDiary)}`);
 
       // 3. 🚨 [수정] LLM 응답(문자열 감정) -> DB 형식(숫자 감정)으로 변환
       let processedEmotionData: EmotionData[] = [];
@@ -604,10 +605,11 @@ export class VideoService {
           `[VideoService] LLM이 감정 데이터를 반환하지 않았습니다. (Session: ${sessionId})`,
         );
       }
+      this.logger.debug(`[VideoService] Processed Emotion Data: ${JSON.stringify(processedEmotionData)}`);
 
       // 4. DB에 저장 (Create or Update)
       try {
-        const savedDiary = await this.diariesService.createDiary(userId, {
+        const createDiaryDto = {
           todayDiary: finalDiary.todayDiary,
           date: finalDiary.date, // 👈 [핵심] KST Date 객체를 그대로 전달
           advice: finalDiary.advice,
@@ -617,12 +619,20 @@ export class VideoService {
           image: undefined,
           singURL: undefined,
           beforeId: undefined,
-        });
+        };
+        this.logger.debug(`[VideoService] CreateDiaryDto before DB Save: ${JSON.stringify(createDiaryDto)}`);
+        const savedDiary = await this.diariesService.createDiary(userId, createDiaryDto);
         this.logger.log(
           `[VideoService] 최종 일기 DB 저장/업데이트 완료. (Diary ID: ${savedDiary.id})`,
         );
       } catch (dbError) {
         this.logger.error(`일기 DB 저장 실패: ${dbError}`);
+        if (dbError instanceof Error) {
+            this.logger.error(`DB Error Message: ${dbError.message}`);
+            this.logger.error(`DB Error Stack: ${dbError.stack}`);
+        } else {
+            this.logger.error(`Unknown DB Error: ${JSON.stringify(dbError)}`);
+        }
       }
 
       // 5. (참고) 세션 데이터 정리는 stopVideoStream에서 수행
