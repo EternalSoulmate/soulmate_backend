@@ -46,6 +46,8 @@ export class DiariesService {
     );
 
     if (!diary) {
+      // 💡 [수정] 404 오류 시 로그 추가
+      this.logger.warn(`일기를 찾을 수 없습니다 (404): User ${userId}, Date ${year}-${month}-${date}`);
       throw DiariesException.DiaryNotFound();
     }
 
@@ -58,20 +60,21 @@ export class DiariesService {
   }
 
   async createDiary(userId: string, createDiaryDto: CreateDiaryDto) {
+    // 💡 [수정] findTodaysDiary가 KST 기준으로 오늘 날짜의 일기를 정확히 찾아옵니다.
     const findTodaysDiary = await this.diariesRepository.findTodaysDiary(
       userId
     );
+    
     if (findTodaysDiary) {
       // 기존 일기가 있으면 업데이트
       const updatedDiary = await this.diariesRepository.updateDiaryContent(
         findTodaysDiary.id,
         createDiaryDto,
       );
-      // 업데이트된 일기 정보를 반환 (필요에 따라 Diary 객체로 변환)
-      // 여기서는 업데이트 결과를 반환하지만, 실제 필요한 데이터 구조에 맞게 조정 가능
-      // 예: return { ...findTodaysDiary, ...createDiaryDto }; 또는 DB에서 다시 조회
+      
       this.logger.debug(`[DiariesService] 기존 일기 업데이트 완료: ${findTodaysDiary.id}`);
-      return { ...findTodaysDiary, ...createDiaryDto, date: new Date(createDiaryDto.date), id: findTodaysDiary.id } 
+      // 💡 [수정] createDiaryDto.date가 이미 Date 객체이므로 new Date()로 감쌀 필요 없음
+      return { ...findTodaysDiary, ...createDiaryDto, id: findTodaysDiary.id } 
     }
 
     const diary = await this.diariesRepository.createDiary(

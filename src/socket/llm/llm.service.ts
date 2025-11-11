@@ -7,11 +7,12 @@ import {
   GeminiMessage,
   DiaryGenerationRequest,
   DiaryGenerationResponse,
-} from './type/llm.types';
+} from './type/llm.types'; // 💡 수정된 타입 임포트
 import { DiaryPrompts } from './prompts/diary-prompts';
 import { LambdaEmotionType } from '../video/type/video.types';
 import { VideoGateway } from '../video/video.gateway';
 import { Namespace } from 'socket.io';
+
 @Injectable()
 export class LLMService {
   private readonly logger = new Logger(LLMService.name);
@@ -23,7 +24,6 @@ export class LLMService {
   private readonly MIN_API_CALL_INTERVAL = Number(process.env.LLM_MIN_API_CALL_INTERVAL) || 6000; 
   constructor(
     private readonly configService: ConfigService,
-    // 📍 [수정] public으로 변경하여 이 클래스 내에서 videoGateway를 직접 사용
     @Inject(forwardRef(() => VideoGateway)) public readonly videoGateway: VideoGateway,
   ) {
     const apiKey = this.configService.get<string>('GEMINI_API_KEY');
@@ -35,6 +35,7 @@ export class LLMService {
     this.genAI = new GoogleGenerativeAI(apiKey);
   }
   private getSystemInstruction(emotion: string): string {
+    // ... (이하 동일, 내용 생략) ...
     switch (emotion.toUpperCase()) {
       case LambdaEmotionType.ANGER.toUpperCase():
         return 'You are a compassionate assistant. The user is feeling "ANGRY". Do not be defensive. Acknowledge their frustration first, then offer help.';
@@ -57,6 +58,7 @@ export class LLMService {
     config?: Partial<LLMConfig>,
     systemInstruction?: string,
   ): Promise<string> {
+    // ... (이하 동일, 내용 생략) ...
     try {
       const now = Date.now();
       const timeSinceLastCall = now - this.lastApiCallTime;
@@ -76,7 +78,6 @@ export class LLMService {
       }
       this.logger.debug(`➡️ LLM 입력 프롬프트: \n${prompt.substring(0, 500)}...`);
       
-      // --- 📍 [추가] (3) LLM (단발성/일기) 처리 시간 측정 시작 ---
       const llmStartTime = Date.now();
       this.logger.debug(`[LATENCY] (3) (callGemini) LLM API 호출 시작...`);
 
@@ -84,7 +85,6 @@ export class LLMService {
       
       const llmEndTime = Date.now();
       this.logger.debug(`[LATENCY] (3) (callGemini) LLM API 처리 시간: ${llmEndTime - llmStartTime}ms`);
-      // --- 📍 LLM 처리 시간 측정 끝 ---
       
       const response = result.response;
       
@@ -116,6 +116,7 @@ export class LLMService {
     config?: Partial<LLMConfig>,
     systemInstruction?: string,
   ): Promise<string> {
+    // ... (이하 동일, 내용 생략) ...
     try {
       const now = Date.now();
       const timeSinceLastCall = now - this.lastApiCallTime;
@@ -152,7 +153,6 @@ export class LLMService {
         })),
       });
 
-      // --- 📍 [추가] (3) LLM (대화) 처리 시간 측정 시작 ---
       const llmStartTime = Date.now();
       this.logger.debug(`[LATENCY] (3) (callGeminiWithHistory) LLM API 호출 시작...`);
 
@@ -160,7 +160,6 @@ export class LLMService {
 
       const llmEndTime = Date.now();
       this.logger.debug(`[LATENCY] (3) (callGeminiWithHistory) LLM API 처리 시간: ${llmEndTime - llmStartTime}ms`);
-      // --- 📍 LLM 처리 시간 측정 끝 ---
 
       const response = result.response;
       if (!response) {
@@ -176,7 +175,7 @@ export class LLMService {
       
       const newUserMessage: GeminiMessage = {
         role: 'user',
-        parts: [{ text: `사용자 음성: ${userMessage}` }], // 📍 "사용자 음성:" 접두사 여기서 추가
+        parts: [{ text: `사용자 음성: ${userMessage}` }],
       };
       const modelMessage: GeminiMessage = {
         role: 'model',
@@ -200,6 +199,7 @@ export class LLMService {
     }
   }
   initializeConversation(sessionId: string, systemPrompt?: string): void {
+    // ... (이하 동일, 내용 생략) ...
     if (systemPrompt) {
       this.conversationHistory.set(sessionId, [
         { role: 'user', parts: [{ text: systemPrompt }] },
@@ -211,13 +211,16 @@ export class LLMService {
     this.logger.debug(`🎬 대화 세션 초기화: ${sessionId}`);
   }
   getConversationHistory(sessionId: string): GeminiMessage[] {
+    // ... (이하 동일, 내용 생략) ...
     return this.conversationHistory.get(sessionId) || [];
   }
   clearConversation(sessionId: string): void {
+    // ... (이하 동일, 내용 생략) ...
     this.conversationHistory.delete(sessionId);
     this.logger.debug(`🗑️ 대화 세션 삭제: ${sessionId}`);
   }
   getConversationTranscript(sessionId: string): string {
+    // ... (이하 동일, 내용 생략) ...
     const history = this.conversationHistory.get(sessionId) || [];
     return history
       .map(msg => `[${msg.role === 'user' ? '사용자' : 'AI'}]: ${msg.parts[0]?.text || ''}`)
@@ -226,11 +229,12 @@ export class LLMService {
   async generateDiary(
     request: DiaryGenerationRequest
   ): Promise<DiaryGenerationResponse> {
+    // ... (이하 동일, 내용 생략) ...
     let responseText: string | undefined;
     try {
       if (!request.emotionData || request.emotionData.length === 0) {
         this.logger.warn('감정 데이터가 없어 일기 생성을 건너킵니다.');
-        return { todayDiary: '', advice: '', date: new Date().toISOString().split('T')[0], emotionData: [] };
+        return { todayDiary: '', advice: '', date: new Date(), emotionData: [] };
       }
       const prompt = DiaryPrompts.getDiaryGenerationPrompt(request.emotionData, request.conversationTranscript);
       const dominantEmotion = request.emotionData.sort((a, b) => b.score - a.score)[0].type;
@@ -255,7 +259,7 @@ export class LLMService {
       return {
         todayDiary: parsed.todayDiary || '',
         advice: parsed.advice || '',
-        date: new Date().toISOString().split('T')[0],
+        date: new Date(),
         emotionData: parsed.emotionData || [],
       };
     } catch (error: any) {
@@ -269,6 +273,7 @@ export class LLMService {
   async analyzeEmotions(
     emotions: { type: string; score: number }[]
   ): Promise<any> {
+    // ... (이하 동일, 내용 생략) ...
     let responseText: string | undefined;
     try {
       if (!emotions || emotions.length === 0) {
@@ -302,22 +307,24 @@ export class LLMService {
   }
   
   private extractJson(text: string | undefined): string | null {
-      if (!text) return null;
-      const jsonBlockMatch = text.match(/```json\n?([\s\S]*?)\n?```/);
-      if (jsonBlockMatch && jsonBlockMatch[1]) {
-          return jsonBlockMatch[1].trim();
-      }
-      const jsonObjectMatch = text.match(/\{[\s\S]*\}/);
-      if (jsonObjectMatch && jsonObjectMatch[0]) {
-          return jsonObjectMatch[0].trim();
-      }
-      return null;
+    // ... (이하 동일, 내용 생략) ...
+    if (!text) return null;
+    const jsonBlockMatch = text.match(/```json\n?([\s\S]*?)\n?```/);
+    if (jsonBlockMatch && jsonBlockMatch[1]) {
+        return jsonBlockMatch[1].trim();
+    }
+    const jsonObjectMatch = text.match(/\{[\s\S]*\}/);
+    if (jsonObjectMatch && jsonObjectMatch[0]) {
+        return jsonObjectMatch[0].trim();
+    }
+    return null;
   }
   async executeCustomPrompt(
     template: string,
     variables: Record<string, any>,
     config?: Partial<LLMConfig>
   ): Promise<string> {
+    // ... (이하 동일, 내용 생략) ...
     const prompt = DiaryPrompts.getCustomPrompt(template, variables);
     const newConfig = {
       ...config,
@@ -326,12 +333,11 @@ export class LLMService {
     return this.callGemini(prompt, newConfig);
   }
 
-  // 📍 [수정] generateRealtimeDiary -> generateRealtimeDiaryStream
   async generateRealtimeDiaryStream(
     sessionId: string,
     emotions: { type: string; score: number }[]
-  ): Promise<void> { // 📍 반환 타입이 void가 됩니다. (emit으로 대체)
-    
+  ): Promise<void> {
+    // ... (이하 동일, 내용 생략) ...
     if (!emotions || emotions.length === 0) {
       this.logger.warn('감정 데이터가 없어 실시간 일기 생성을 건너킵니다.');
       return;
@@ -381,16 +387,15 @@ export class LLMService {
     } catch (error) {
       this.logger.error(`❌ 일기 텍스트 스트리밍 실패: ${error}`);
       this.videoGateway.server.to(sessionId).emit('diary-stream-error', { error: '일기 텍스트 생성 실패' });
-      return; // 조언/감정 호출 없이 종료
+      return;
     }
 
     // --- 2차 호출: 조언 및 감정 데이터 (JSON) ---
     try {
       const promptAdvice = `사용자의 최근 발화는 "${lastUserUtterance}"이고, 현재 감정은 ${emotionSummaryLine}입니다. 이 상황에 맞는 짧은 조언과 감정 데이터를 JSON 형식({"advice": "...", "emotionData": [...]})으로 작성해주세요. 응답은 오직 JSON 객체여야 합니다.`;
       
-      // callGemini 헬퍼를 사용하여 단발성으로 호출 (Rate Limit 포함)
       const responseText = await this.callGemini(promptAdvice, {
-        model: modelName, // 동일 모델 사용
+        model: modelName,
         temperature: Number(process.env.LLM_REALTIME_DIARY_TEMPERATURE) || 0.8,
         maxTokens: 500,
       }, systemInstruction);
@@ -406,13 +411,11 @@ export class LLMService {
         emotionData: parsed.emotionData || [],
       };
 
-      // 프론트로 조언 및 감정 데이터 전송
       this.videoGateway.server.to(sessionId).emit('diary-analysis', analysisResult);
       this.logger.debug(`[LATENCY] (4) (diary-analysis) 조언/감정 데이터 전송 완료.`);
 
     } catch (error) {
        this.logger.error(`❌ 조언/감정 데이터 생성 실패: ${error}`);
-       // 이 에러는 치명적이지 않으므로, 프론트에 따로 에러를 보내진 않습니다.
     }
   }
 
@@ -423,17 +426,23 @@ export class LLMService {
   ): Promise<DiaryGenerationResponse> {
     let responseText: string | undefined;
     try {
+      // 💡 [수정] KST 기준 '오늘' 날짜 객체 생성
+      const today = new Date();
+      
       if (!allEmotions || allEmotions.length === 0) {
         this.logger.warn('감정 데이터가 없어 최종 일기 생성을 건너킵니다.');
         this.clearConversation(sessionId);
-        return { todayDiary: '', advice: '', date: new Date().toISOString().split('T')[0], emotionData: [] };
+        // 💡 [수정] string이 아닌 Date 객체 반환
+        return { todayDiary: '', advice: '', date: today, emotionData: [] };
       }
+      
       const conversationTranscript = this.getConversationTranscript(sessionId);
       const emotionSummary = this.summarizeEmotions(allEmotions);
       const prompt = DiaryPrompts.getFinalDiaryPrompt(emotionSummary, conversationTranscript);
       this.logger.debug(`📝 최종 일기 생성 시작: ${sessionId} (대화 내역: ${this.getConversationHistory(sessionId).length}개)`);
       const dominantEmotion = allEmotions.sort((a, b) => b.score - a.score)[0].type;
       const systemInstruction = this.getSystemInstruction(dominantEmotion);
+      
       try {
         responseText = await this.callGemini(prompt, {
           provider: 'gemini',
@@ -444,14 +453,18 @@ export class LLMService {
       } catch (llmError: any) {
         this.logger.error(`LLM 호출 실패 (generateFinalDiary): ${llmError?.message || llmError}`);
         this.clearConversation(sessionId);
-        return { todayDiary: '', date: new Date().toISOString().split('T')[0], advice: '', emotionData: [] };
+        // 💡 [수정] string이 아닌 Date 객체 반환
+        return { todayDiary: '', date: today, advice: '', emotionData: [] };
       }
+      
       const jsonText = this.extractJson(responseText);
       if (!jsonText) {
           this.logger.error(`JSON 파싱 실패 (generateFinalDiary). 원시 응답: ${responseText?.substring(0, 500)}...`);
           this.clearConversation(sessionId);
-          return { todayDiary: '', date: new Date().toISOString().split('T')[0], advice: '', emotionData: [] };
+          // 💡 [수정] string이 아닌 Date 객체 반환
+          return { todayDiary: '', date: today, advice: '', emotionData: [] };
       }
+      
       let parsed;
       try {
         parsed = JSON.parse(jsonText);
@@ -459,14 +472,18 @@ export class LLMService {
         this.logger.error(`JSON 파싱 중 에러 발생 (generateFinalDiary): ${parseError}`);
         this.logger.error(`파싱 시도 텍스트: ${jsonText.substring(0, 500)}...`);
         this.clearConversation(sessionId);
-        return { todayDiary: '', date: new Date().toISOString().split('T')[0], advice: '', emotionData: [] }; 
+        // 💡 [수정] string이 아닌 Date 객체 반환
+        return { todayDiary: '', date: today, advice: '', emotionData: [] }; 
       }
-      const result = {
+      
+      const result: DiaryGenerationResponse = {
         todayDiary: parsed.todayDiary || '오늘 하루 마무리하며 AI가 응답 생성에 실패했어요.',
-        date: new Date().toISOString().split('T')[0],
+        // 💡 [수정] string이 아닌 Date 객체 반환
+        date: today,
         advice: parsed.advice || '푹 쉬고 내일 다시 만나요!',
         emotionData: parsed.emotionData || [],
       };
+      
       this.logger.debug(`✅ 최종 일기 생성 완료: ${sessionId}`);
       this.clearConversation(sessionId);
       
@@ -486,10 +503,12 @@ export class LLMService {
         this.logger.error(`Stack: ${error.stack}`);
       }
       this.clearConversation(sessionId);
-      return { todayDiary: '', date: new Date().toISOString().split('T')[0], advice: '', emotionData: [] };
+      // 💡 [수정] string이 아닌 Date 객체 반환
+      return { todayDiary: '', date: new Date(), advice: '', emotionData: [] };
     }
   }
   private summarizeEmotions(allEmotions: { type: string; score: number }[]): { type: string; score: number }[] {
+    // ... (이하 동일, 내용 생략) ...
     const emotionMap = new Map<string, number[]>();
     allEmotions.forEach(e => {
       if (!emotionMap.has(e.type)) {

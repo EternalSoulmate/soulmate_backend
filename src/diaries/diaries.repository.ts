@@ -3,6 +3,9 @@ import { Diary, EmotionData } from "src/common/databases/postgre/entity/diary.en
 import { CreateDiaryDto } from "./dto/createDiary.dto";
 import { getDateDto } from "./dto/getDiaryByDate.dto";
 import { InjectRepository } from "@nestjs/typeorm";
+import { Injectable } from "@nestjs/common";
+
+@Injectable() // 💡 [추가] Injectable 데코레이터
 export class DiariesRepository {
   constructor(
     @InjectRepository(Diary)
@@ -21,21 +24,41 @@ export class DiariesRepository {
     date: number
   ): Promise<Diary> {
 
+    // 1. 조회할 날짜의 시작 (e.g., 11일 00:00:00 KST)
+    const startOfDay = new Date(year, month - 1, date);
+    // 2. 조회할 날짜의 끝 (e.g., 11일 23:59:59 KST)
+    const endOfDay = new Date(year, month - 1, date, 23, 59, 59, 999);
+
     const diary = await this.diariesRepository.findOne({
-      where: { user: { id: userId }, date: new Date(year, month-1, date) },
+      where: { 
+        user: { id: userId }, 
+        // 3. 'Between startOfDay AND endOfDay' 쿼리로 변경
+        date: Between(startOfDay, endOfDay)
+      },
     });
     return diary;
   }
+
   async findDiariesByMonth(userId: string, year: number, month: number): Promise<{date: Date, emotionData: EmotionData[]}[]> {
+    
+    // 1. 이달의 시작 (e.g., 11월 1일 00:00:00)
+    const startOfMonth = new Date(year, month - 1, 1);
+    // 2. 이달의 마지막 (e.g., 11월 30일 23:59:59)
+    const endOfMonth = new Date(year, month, 0, 23, 59, 59, 999); // 0일은 '이전 달의 마지막 날'
+
     const diaries = await this.diariesRepository.find({
-      where: { user: { id: userId }, date: Between(new Date(year, month-1, 1), new Date(year, month, 0)) },
+      select: { // 필요한 데이터만 조회하도록 최적화
+        date: true,
+        emotionData: true
+      },
+      where: { 
+        user: { id: userId }, 
+        date: Between(startOfMonth, endOfMonth)
+      },
       order: { date: "ASC" },
     });
-    console.log(diaries);
-    return diaries.map(diary => ({
-      date: diary.date,
-      emotionData: diary.emotionData,
-    }));
+    
+    return diaries;
   }
 
   async findDiaryByUserId(userId: string): Promise<Diary[]> {
@@ -51,23 +74,29 @@ export class DiariesRepository {
     });
     return diary;
   }
+
   async findTodaysDiary(userId: string): Promise<Diary> {
-    const today = new Date();
+    const today = new Date(); // KST 기준 현재 시간
+    
+    // 1. 오늘 날짜의 시작 (e.g., 11일 00:00:00 KST)
     const startOfDay = new Date(
       today.getFullYear(),
       today.getMonth(),
       today.getDate()
     );
+    // 2. 오늘 날짜의 끝 (e.g., 11일 23:59:59 KST)
     const endOfDay = new Date(
       today.getFullYear(),
       today.getMonth(),
-      today.getDate() + 1
+      today.getDate(),
+      23, 59, 59, 999
     );
 
     const diary = await this.diariesRepository.findOne({
       where: {
         user: { id: userId },
-        date: Between(startOfDay, endOfDay),
+        // 3. 'Between startOfDay AND endOfDay' 쿼리로 변경
+        date: Between(startOfDay, endOfDay)
       },
       relations: { user: true },
     });

@@ -7,6 +7,7 @@ import {
   ValidateNested,
   IsArray,
   Matches,
+  IsDate, // 💡 [추가]
 } from "class-validator";
 import { Transform, Type } from "class-transformer";
 import { EmotionData } from "src/common/databases/postgre/entity/diary.entity";
@@ -18,20 +19,23 @@ export class CreateDiaryDto {
   @IsNotEmpty()
   todayDiary: string;
     
-  @IsString()
+  // --- 💡 [수정] string -> Date ---
+  @IsDate() // 1. IsDate로 변경
+  @Type(() => Date) // 2. JSON 직렬화된 문자열을 Date 객체로 변환
   @IsNotEmpty()
-  @Matches(/^\d{4}-\d{2}-\d{2}$/)
-  date: string;  // Date가 아닌 string으로 받기
+  date: Date;  // 3. Date 타입으로 변경
+  // --- [수정 끝] ---
 
   @IsString()
   @IsNotEmpty()
   advice: string;
 
   @IsArray()
-  @ValidateNested({ each: true }) // 배열의 각 요소를 검증
-  @Type(() => EmotionData)     // 타입 변환
+  @ValidateNested({ each: true })
+  @Type(() => EmotionData)
   @IsNotEmpty()
-  emotionData: EmotionData[];  //{emotion:number, summary:string, cause:string}[]
+  emotionData: EmotionData[];
+  
   @IsBoolean()
   @IsOptional()
   isScrap: boolean;

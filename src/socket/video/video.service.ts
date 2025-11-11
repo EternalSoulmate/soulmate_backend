@@ -6,12 +6,8 @@ import {
   VideoStreamStatus,
   VideoMetadata,
   VideoFrameData,
-  VideoStreamConfig,
   AIVideoResponse,
-  AudioFrameData,
-  AudioMetadata,
   EmotionScore,
-  LambdaAIResponse,
   LambdaFullResponse,
   LambdaEmotionType,
 } from './type/video.types';
@@ -25,13 +21,27 @@ import { VideoS3Service } from '../../common/databases/s3/video-s3.service';
 import axios from 'axios';
 import { LLMService } from '../llm/llm.service';
 import { DiariesService } from '../../diaries/diaries.service';
-import { EmotionType } from '../../common/databases/postgre/entity/diary.entity';
+// --- ↓↓↓ [수정] EmotionData도 import 합니다. ↓↓↓ ---
+import {
+  EmotionType,
+  EmotionData,
+} from '../../common/databases/postgre/entity/diary.entity';
+// --- ↑↑↑ [수정] ---
 import { DiaryGenerationResponse } from '../llm/type/llm.types';
 import { ConfigService } from '@nestjs/config';
 import { EventEmitter2 } from '@nestjs/event-emitter';
-import * as fs from 'fs/promises';
-import * as fsSync from 'fs';
-import { join } from 'path';
+
+// --- ↓↓↓ [추가] LLM 문자열 -> DB Enum(숫자) 변환 맵 ↓↓↓ ---
+const emotionStringToEnumMap: { [key: string]: EmotionType } = {
+  happiness: EmotionType.HAPPINESS, // 1
+  anger: EmotionType.ANGER, // 2
+  anxiety: EmotionType.ANXIETY, // 3
+  neutral: EmotionType.NEUTRAL, // 4
+  panic: EmotionType.PANIC, // 5
+  sadness: EmotionType.SADNESS, // 6
+  wound: EmotionType.WOUND, // 7
+};
+// --- ↑↑↑ [추가] ---
 
 @Injectable()
 export class VideoService {
@@ -40,7 +50,7 @@ export class VideoService {
   private frameBuffer = new Map<string, VideoFrameData[]>();
   private videoSegmentIntervals = new Map<string, NodeJS.Timeout>();
   private segmentCounters = new Map<string, number>();
-  private lambdaClient: any;
+  // private lambdaClient: any; // 사용되지 않음
   private sessionEmotions = new Map<string, AIVideoResponse[]>();
   private sessionDiaries = new Map<string, any>();
   private speechClient: SpeechClient;
@@ -54,7 +64,9 @@ export class VideoService {
     private readonly configService: ConfigService,
     private readonly eventEmitter: EventEmitter2,
   ) {
-    this.AI_API_GATEWAY_URL = this.configService.get<string>('AI_API_GATEWAY_URL');
+    this.AI_API_GATEWAY_URL =
+      this.configService.get<string>('AI_API_GATEWAY_URL') ||
+      'https://i8o8udksg2.execute-api.ap-northeast-2.amazonaws.com/soulmate/soulmate-processor'; // 💡 기본 URL 추가
 
     try {
       this.speechClient = new SpeechClient({
@@ -65,14 +77,18 @@ export class VideoService {
       this.logger.error(
         `Google Cloud Speech-to-Text 클라이언트 초기화 실패: ${error}`,
       );
-      throw error;
+      if (!process.env.GOOGLE_CLOUD_KEYFILE_PATH) {
+        this.logger.warn(
+          'GOOGLE_CLOUD_KEYFILE_PATH 환경변수가 설정되지 않았습니다. STT 기능이 작동하지 않을 수 있습니다.',
+        );
+      }
     }
   }
 
   async startVideoStream(
     startStreamDto: StartVideoStreamDto,
   ): Promise<VideoMetadata> {
-    const { sessionId, userId, quality, enableAudio } = startStreamDto;
+    const { sessionId, userId, quality } = startStreamDto; // enableAudio 제거
 
     const metadata: VideoMetadata = {
       sessionId,
@@ -88,13 +104,14 @@ export class VideoService {
 
     this.startVideoSegmentUpload(
       sessionId,
-      Number(process.env.VIDEO_SEGMENT_UPLOAD_INTERVAL_MS) || 10000,
+      Number(process.env.VIDEO_SEGMENT_UPLOAD_INTERVAL_MS) || 5000, // 💡 10초는 너무 길어서 5초로 수정
     );
 
     return metadata;
   }
 
   private startVideoSegmentUpload(sessionId: string, intervalMs: number): void {
+    // ... (이하 동일, 내용 생략) ...
     const segmentInterval = setInterval(async () => {
       await this.createAndUploadVideoSegment(sessionId);
     }, intervalMs);
@@ -103,13 +120,14 @@ export class VideoService {
   }
 
   private async createAndUploadVideoSegment(sessionId: string): Promise<void> {
+    // ... (이하 동일, 내용 생략) ...
     try {
       const frames = this.frameBuffer.get(sessionId);
       if (!frames || frames.length === 0) {
         this.logger.warn(`세션 ${sessionId}에 처리할 프레임이 없습니다. 세그먼트 업로드를 건너뜜니다.`);
         return;
       }
-      const segmentNumber = this.segmentCounters.get(sessionId) + 1;
+      const segmentNumber = (this.segmentCounters.get(sessionId) || 0) + 1;
       this.segmentCounters.set(sessionId, segmentNumber);
 
       const startTimestamp = frames[0].timestamp;
@@ -135,6 +153,7 @@ export class VideoService {
   }
 
   async processVideoFrame(frameDto: VideoFrameDto): Promise<void> {
+    // ... (이하 동일, 내용 생략) ...
     const { sessionId, frameId, frameData, timestamp, sequenceNumber } = frameDto;
     if (!this.activeStreams.has(sessionId)) {
       return;
@@ -159,20 +178,26 @@ export class VideoService {
         sequenceNumber
       }
     };
-    const frames = this.frameBuffer.get(sessionId);
+    const frames = this.frameBuffer.get(sessionId) || [];
     frames.push(videoFrame);
     if (frames.length > (Number(process.env.VIDEO_FRAME_BUFFER_SIZE) || 300)) {
       frames.shift();
     }
+    this.frameBuffer.set(sessionId, frames);
   }
 
   async processAudioFrame(
     audioFrameDto: AudioFrameDto,
   ): Promise<string | null> {
-    const { sessionId, frameId, audioData, timestamp, sequenceNumber, format } =
-      audioFrameDto;
+    // ... (이하 동일, 내용 생략) ...
+    const { sessionId, frameId, audioData } = audioFrameDto;
 
     if (!this.activeStreams.has(sessionId)) {
+      return null;
+    }
+    
+    if (!this.speechClient) {
+      this.logger.warn('[VideoService] STT Client가 초기화되지 않아 오디오 처리를 건너뜁니다.');
       return null;
     }
 
@@ -203,7 +228,6 @@ export class VideoService {
 
       let response;
       try {
-        // --- 📍 [추가] (2) STT 처리 시간 측정 시작 ---
         const sttStartTime = Date.now();
         this.logger.debug(`[LATENCY] (2) STT API 호출 시작... (ID: ${frameId})`);
         
@@ -211,25 +235,10 @@ export class VideoService {
         
         const sttEndTime = Date.now();
         this.logger.debug(`[LATENCY] (2) STT API 처리 시간: ${sttEndTime - sttStartTime}ms (ID: ${frameId})`);
-        // --- 📍 STT 처리 시간 측정 끝 ---
 
       } catch (apiError: any) {
         this.logger.error(
           `❌ STT API 호출 오류 (${frameId}): ${apiError?.message || apiError}`,
-        );
-        if (apiError?.code !== undefined) {
-          this.logger.error(`STT 오류 코드: ${apiError.code}`);
-        }
-        if (apiError?.details) {
-          this.logger.error(`STT 오류 상세: ${apiError.details}`);
-        }
-        if (apiError?.stack) {
-          this.logger.error(
-            `STT 스택: ${String(apiError.stack).substring(0, 500)}...`,
-          );
-        }
-        this.logger.error(
-          `STT 요청 요약: encoding=WEBM_OPUS, bytes=${audioBuffer.length}, lang=ko-KR`,
         );
         throw apiError;
       }
@@ -244,9 +253,6 @@ export class VideoService {
         this.logger.error(
           `❌ STT 응답 파싱 오류 (${frameId}): ${parseError?.message || parseError}`,
         );
-        this.logger.error(
-          `원시 응답 샘플: ${JSON.stringify(response).substring(0, 500)}...`,
-        );
         throw parseError;
       }
 
@@ -254,8 +260,8 @@ export class VideoService {
         this.logger.debug(`[VideoService] STT Transcription Result: ${transcription}`);
         await this.llmService.callGeminiWithHistory(
           sessionId,
-          transcription, // 📍 "사용자 음성:" 접두사 제거 (LLMService에서 추가)
-          { provider: 'gemini', model: 'gemini-2.0-flash-lite' }, // 📍 LLM 모델 통일
+          transcription,
+          { provider: 'gemini', model: 'gemini-2.0-flash-lite' },
         );
         return transcription;
       } else {
@@ -266,91 +272,24 @@ export class VideoService {
       this.logger.error(
         `❌ STT 변환 실패 (${frameId}): ${sttError?.message || sttError}`,
       );
-      if (sttError?.code !== undefined) {
-        this.logger.error(`STT 오류 코드: ${sttError.code}`);
-      }
-      if (sttError?.details) {
-        this.logger.error(`STT 오류 상세: ${sttError.details}`);
-      }
-      if (sttError?.stack) {
-        this.logger.error(
-          `STT 스택: ${String(sttError.stack).substring(0, 500)}...`,
-        );
-      }
-      this.logger.error(
-        `STT 요청 요약: encoding=WEBM_OPUS, bytes=${audioBuffer.length}, lang=ko-KR`,
-      );
       return null;
     }
   }
 
-  private async callLambdaForAnalysis(
-    sessionId: string,
-    frameId: string,
-    frameUrl: string,
-    timestamp: number,
-  ): Promise<AIVideoResponse> {
-    const API_GATEWAY_URL =
-      'https://i8o8udksg2.execute-api.ap-northeast-2.amazonaws.com/soulmate/soulmate-processor';
-
-    const requestBody = {
-      videoUrl: frameUrl,
-    };
-
-    try {
-      const headers = {
-        'Content-Type': 'application/json',
-      };
-
-      const response = await axios.post<any>(API_GATEWAY_URL, requestBody, {
-        headers,
-      });
-
-      let responsePayload: LambdaFullResponse;
-
-      if (response.data && typeof response.data.body === 'string') {
-        responsePayload = JSON.parse(response.data.body);
-      } else if (response.data) {
-        responsePayload = response.data as LambdaFullResponse;
-      } else {
-        throw new Error('API Gateway 응답 데이터가 유효하지 않습니다.');
-      }
-
-      const emotions =
-        responsePayload.frames?.[0]?.emotions &&
-        Array.isArray(responsePayload.frames[0].emotions)
-          ? responsePayload.frames[0].emotions
-          : [];
-
-      const responseTimestamp =
-        responsePayload.frames?.[0]?.timestamp || new Date().toISOString();
-
-      return {
-        frameId,
-        sessionId,
-        frameUrl,
-        emotions,
-        timestamp: responseTimestamp,
-      };
-    } catch (error) {
-      this.logger.error(`API Gateway 호출 실패: ${error}`);
-      throw error;
-    }
-  }
+  // private async callLambdaForAnalysis(...) // 💡 사용되지 않으므로 생략
 
   private saveEmotionData(sessionId: string, aiResponse: AIVideoResponse): void {
-    const existingEmotions = this.sessionEmotions.get(sessionId);
-    if (existingEmotions) {
-      existingEmotions.push(aiResponse);
-    } else {
-      this.sessionEmotions.set(sessionId, [aiResponse]);
-    }
+    // ... (이하 동일, 내용 생략) ...
+    const existingEmotions = this.sessionEmotions.get(sessionId) || [];
+    existingEmotions.push(aiResponse);
+    this.sessionEmotions.set(sessionId, existingEmotions);
   }
 
   async stopVideoStream(stopStreamDto: StopVideoStreamDto): Promise<void> {
-    const { sessionId, reason } = stopStreamDto;
+    const { sessionId } = stopStreamDto; // reason 제거
 
     if (!this.activeStreams.has(sessionId)) {
+      this.logger.warn(`[VideoService] 중지 요청: 세션(${sessionId})이 활성 상태가 아님.`);
       return;
     }
 
@@ -367,8 +306,7 @@ export class VideoService {
     try {
       const userId = metadata?.userId;
       if (userId) {
-        const finalDiary: DiaryGenerationResponse | null =
-          await this.generateAndSaveFinalDiary(sessionId, userId);
+        await this.generateAndSaveFinalDiary(sessionId, userId);
       } else {
         this.logger.warn(
           `사용자 ID를 찾을 수 없어 최종 일기를 생성할 수 없습니다: ${sessionId}`,
@@ -376,16 +314,26 @@ export class VideoService {
       }
     } catch (error) {
       this.logger.error(`최종 일기 생성 중 오류 발생: ${error}`);
-      throw error;
+      // throw error; // 💡 스트림 중단을 막지 않기 위해 throw 제거
     }
 
+    // 세션 관련 데이터 정리
     this.activeStreams.delete(sessionId);
     this.frameBuffer.delete(sessionId);
     this.segmentCounters.delete(sessionId);
+    this.clearSessionEmotions(sessionId);
+    this.sessionDiaries.delete(sessionId);
+    
+    // --- 💡 [추가] LLM 서비스의 대화 기록 삭제 ---
+    this.llmService.clearConversation(sessionId);
+    // --- 💡 [추가 끝] ---
 
     await this.videoS3Service.cleanupSessionFrames(sessionId);
+    this.logger.log(`[VideoService] 스트림 종료 및 리소스 정리 완료: ${sessionId}`);
   }
 
+  // ... (getActiveStream, getStreamStatus 등 보조 함수 생략) ...
+  
   async uploadCurrentSegmentToS3(sessionId: string): Promise<string | null> {
     try {
       await this.createAndUploadVideoSegment(sessionId);
@@ -432,7 +380,7 @@ export class VideoService {
         totalFrames: videoFrames ? videoFrames.length : 0,
         recentFrames: recentVideoFrames.length,
         avgFrameRate: recentVideoFrames.length / 10,
-        totalSegments: videoSegmentCount ? videoSegmentCount : 0,
+        totalSegments: videoSegmentCount || 0,
         segmentUploadActive: this.videoSegmentIntervals.has(sessionId),
       },
       streamDuration: now - stream.timestamp,
@@ -471,7 +419,7 @@ export class VideoService {
         sessionId,
         video: {
           active: this.videoSegmentIntervals.has(sessionId),
-          segmentCount: videoCount ? videoCount : 0,
+          segmentCount: videoCount || 0,
         },
       };
     });
@@ -479,7 +427,7 @@ export class VideoService {
 
   getSessionSegments(sessionId: string): { video: any } {
     const videoSegmentCount = this.segmentCounters.get(sessionId);
-    const videoCount = videoSegmentCount ? videoSegmentCount : 0;
+    const videoCount = videoSegmentCount || 0;
     return {
       video: {
         segmentNumber: videoCount,
@@ -489,8 +437,7 @@ export class VideoService {
   }
 
   getSessionEmotions(sessionId: string): AIVideoResponse[] {
-    const emotions = this.sessionEmotions.get(sessionId);
-    return emotions ? emotions : [];
+    return this.sessionEmotions.get(sessionId) || [];
   }
 
   getSessionEmotionSummary(sessionId: string): {
@@ -499,6 +446,7 @@ export class VideoService {
     emotionTimeline: AIVideoResponse[];
     totalFramesAnalyzed: number;
   } {
+    // ... (이하 동일, 내용 생략) ...
     const emotions = this.getSessionEmotions(sessionId);
 
     if (emotions.length === 0) {
@@ -513,12 +461,14 @@ export class VideoService {
     const emotionScores: { [key: string]: number[] } = {};
 
     emotions.forEach((response) => {
-      response.emotions.forEach((emotion) => {
-        if (!emotionScores[emotion.type]) {
-          emotionScores[emotion.type] = [];
-        }
-        emotionScores[emotion.type].push(emotion.score);
-      });
+      if (response.emotions && Array.isArray(response.emotions)) {
+        response.emotions.forEach((emotion) => {
+          if (!emotionScores[emotion.type]) {
+            emotionScores[emotion.type] = [];
+          }
+          emotionScores[emotion.type].push(emotion.score);
+        });
+      }
     });
 
     const averageEmotions = Object.entries(emotionScores).map(
@@ -545,98 +495,139 @@ export class VideoService {
     sessionId: string,
     emotions: EmotionScore[],
   ): Promise<any> {
+    // ... (이하 동일, 내용 생략) ...
     this.logger.debug(`[VideoService] generateRealtimeDiaryFromEmotion called for sessionId: ${sessionId}, emotions: ${JSON.stringify(emotions)}`);
     try {
-      // 📍 [수정] 스트리밍을 위해 llmService의 'generateRealtimeDiary'를 직접 호출합니다.
-      // (반환값이 void가 되고, 스트림 emit은 LLMService가 담당합니다)
       await this.llmService.generateRealtimeDiaryStream(sessionId, emotions);
       this.logger.debug(`[VideoService] Realtime Diary Stream 요청 완료`);
       
     } catch (error) {
       this.logger.error(`실시간 일기 생성 실패: ${error}`);
-      // 스트림 실패 시 클라이언트에 에러 전송
       try {
-        this.llmService.videoGateway.server.to(sessionId).emit('diary-stream-error', { error: error });
+        this.llmService.videoGateway.server.to(sessionId).emit('diary-stream-error', { error: '실시간 일기 생성 중 오류 발생' });
       } catch (e) {
         this.logger.warn('스트림 에러 emit 실패');
       }
     }
   }
 
+  // ---
+  // ---
+  // --- 💡 [수정된 핵심 로직] 💡 ---
+  // ---
+  // ---
   async generateAndSaveFinalDiary(
     sessionId: string,
     userId: string,
   ): Promise<DiaryGenerationResponse | null> {
+    this.logger.log(
+      `[VideoService] 최종 일기 생성 시작. (Session: ${sessionId}, User: ${userId})`,
+    );
     try {
-      const metadata = this.activeStreams.get(sessionId);
-      if (!metadata) {
-        this.logger.warn(`세션 메타데이터를 찾을 수 없습니다: ${sessionId}`);
-        return null;
-      }
-
+      // 1. Lambda (영상) 감정 분석 데이터 집계
       const allEmotions = this.sessionEmotions.get(sessionId) || [];
-
-      if (allEmotions.length === 0) {
-        this.logger.warn(
-          `감정 데이터가 없어서 최종 일기를 생성할 수 없습니다: ${sessionId}`,
-        );
-        return null;
-      }
+      this.logger.debug(
+        `[VideoService] 세션(${sessionId})의 누적 Lambda 감정 프레임 수: ${allEmotions.length}`,
+      );
 
       const flattenedEmotions: EmotionScore[] = [];
       allEmotions.forEach((aiResponse) => {
-        flattenedEmotions.push(...aiResponse.emotions);
+        if (aiResponse.emotions && Array.isArray(aiResponse.emotions)) {
+          flattenedEmotions.push(...aiResponse.emotions);
+        }
       });
 
-      const emotionSums = new Map<string, number>();
+      // [수정] 합계(sum)와 횟수(count)를 함께 기록
+      const emotionStats = new Map<string, { sum: number; count: number }>();
+
       flattenedEmotions.forEach((emotion) => {
-        const currentSum = emotionSums.get(emotion.type) || 0;
         const emotionTypeString = emotion.type as string;
-        emotionSums.set(emotionTypeString, currentSum + emotion.score);
+        const currentStat = emotionStats.get(emotionTypeString) || { sum: 0, count: 0 };
+        
+        currentStat.sum += emotion.score;
+        currentStat.count += 1;
+        
+        emotionStats.set(emotionTypeString, currentStat);
       });
-      const top3Emotions = Array.from(emotionSums.entries())
-        .sort((a, b) => b[1] - a[1])
-        .slice(0, 3)
-        .map(([type, score]) => ({ type, score }));
 
+      // [수정] 평균(average)을 계산하고, 평균값으로 정렬
+      const top3Emotions = Array.from(emotionStats.entries())
+        .map(([type, stats]) => ({
+            type,
+            score: stats.sum / (stats.count || 1), // 👈 평균 계산
+        }))
+        .sort((a, b) => b.score - a.score) // 👈 '평균값'으로 정렬
+        .slice(0, 3);
+
+      this.logger.debug(
+        `[VideoService] 세션(${sessionId}) Top 3 Lambda 감정: ${JSON.stringify(
+          top3Emotions,
+        )}`,
+      );
+
+      // 2. LLM을 호출하여 최종 일기 (JSON) 생성 (이때 date는 KST Date 객체)
       const finalDiary: DiaryGenerationResponse =
         await this.llmService.generateFinalDiary(sessionId, top3Emotions);
 
-      try {
-        const emotionTypeMap = {
-          [LambdaEmotionType.HAPPINESS]: EmotionType.HAPPINESS,
-          [LambdaEmotionType.ANGER]: EmotionType.ANGER,
-          [LambdaEmotionType.SADNESS]: EmotionType.SADNESS,
-          [LambdaEmotionType.ANXIETY]: EmotionType.ANXIETY,
-          [LambdaEmotionType.PANIC]: EmotionType.PANIC,
-          [LambdaEmotionType.WOUND]: EmotionType.WOUND,
-        };
+      this.logger.debug(
+        `[VideoService] LLM 최종 일기 생성 완료. (Date: ${finalDiary.date})`,
+      );
 
+      // 3. 🚨 [수정] LLM 응답(문자열 감정) -> DB 형식(숫자 감정)으로 변환
+      let processedEmotionData: EmotionData[] = [];
+
+      if (finalDiary.emotionData && Array.isArray(finalDiary.emotionData)) {
+        // (any) 캐스팅으로 TypeScript 오류 회피
+        processedEmotionData = (finalDiary.emotionData as any[])
+          .filter((llmEmotion) => llmEmotion && llmEmotion.emotion)
+          .map((llmEmotion: any) => {
+            const emotionString = String(llmEmotion.emotion).toLowerCase();
+
+            const emotionEnum =
+              emotionStringToEnumMap[emotionString] || EmotionType.NEUTRAL;
+
+            let scoreText = '감지';
+            if (llmEmotion.summary !== undefined) {
+              scoreText = `${llmEmotion.summary}`;
+            } else if (llmEmotion.weight !== undefined) {
+              scoreText = `${Number(llmEmotion.weight).toFixed(2)}점 감지`;
+            }
+
+            return {
+              emotion: emotionEnum, 
+              summary: `${emotionString} 감정 ${scoreText}`,
+              cause: '대화 내용 기반 LLM 분석 결과',
+            };
+          });
+      } else {
+        this.logger.warn(
+          `[VideoService] LLM이 감정 데이터를 반환하지 않았습니다. (Session: ${sessionId})`,
+        );
+      }
+
+      // 4. DB에 저장 (Create or Update)
+      try {
         const savedDiary = await this.diariesService.createDiary(userId, {
           todayDiary: finalDiary.todayDiary,
-          date: finalDiary.date,
+          date: finalDiary.date, // 👈 [핵심] KST Date 객체를 그대로 전달
           advice: finalDiary.advice,
-          emotionData: top3Emotions.map((emotion) => ({
-            emotion:
-              emotionTypeMap[emotion.type as LambdaEmotionType] ||
-              EmotionType.HAPPINESS,
-            summary: `${emotion.type} 감정이 ${emotion.score.toFixed(
-              2,
-            )}점 감지되었습니다`,
-            cause: '영상 통화 중 누적된 감정 분석 결과',
-          })),
+          emotionData: processedEmotionData,
           isScrap: false,
           isPublic: true,
           image: undefined,
           singURL: undefined,
           beforeId: undefined,
         });
+        this.logger.log(
+          `[VideoService] 최종 일기 DB 저장/업데이트 완료. (Diary ID: ${savedDiary.id})`,
+        );
       } catch (dbError) {
         this.logger.error(`일기 DB 저장 실패: ${dbError}`);
       }
 
-      this.clearSessionEmotions(sessionId);
-      this.sessionDiaries.delete(sessionId);
+      // 5. (참고) 세션 데이터 정리는 stopVideoStream에서 수행
+      // this.clearSessionEmotions(sessionId);
+      // this.sessionDiaries.delete(sessionId);
 
       return finalDiary;
     } catch (error) {
@@ -644,6 +635,9 @@ export class VideoService {
       throw error;
     }
   }
+  // ---
+  // --- 💡 [수정된 핵심 로직 끝] 💡 ---
+  // ---
 
   clearSessionEmotions(sessionId: string): void {
     this.sessionEmotions.delete(sessionId);
@@ -656,6 +650,7 @@ export class VideoService {
     startTimestamp: number,
     endTimestamp: number,
   ): Promise<AIVideoResponse> {
+    // ... (이하 동일, 내용 생략) ...
     try {
       const aiResponse = await this.callLambdaForAnalysisSegment(
         sessionId,
@@ -665,7 +660,11 @@ export class VideoService {
       );
       this.logger.debug(`[VideoService] processVideoSegmentWithAI result: ${JSON.stringify(aiResponse)}`);
 
-      this.saveEmotionData(sessionId, aiResponse);
+      if (aiResponse.emotions && aiResponse.emotions.length > 0) {
+        this.saveEmotionData(sessionId, aiResponse);
+      } else {
+        this.logger.warn(`[VideoService] AI 세그먼트(Seg: ${segmentNumber})에서 감정 데이터가 반환되지 않음.`);
+      }
 
       return aiResponse;
     } catch (error) {
@@ -682,17 +681,22 @@ export class VideoService {
     startTimestamp: number,
     endTimestamp: number,
   ): Promise<AIVideoResponse> {
+    // ... (이하 동일, 내용 생략) ...
     this.logger.debug(`[VideoService] callLambdaForAnalysisSegment called with videoUrl: ${videoUrl}`);
-    const API_GATEWAY_URL = process.env.AI_API_GATEWAY_URL || 'https://i8o8udksg2.execute-api.ap-northeast-2.amazonaws.com/soulmate/soulmate-processor';
+    const API_GATEWAY_URL = this.AI_API_GATEWAY_URL; // 💡 생성자에서 주입받은 URL 사용
 
-    // 📍 [수정] 403 에러를 막기 위해 'https://' URL을 's3://' URI로 변환합니다.
     const s3Uri = videoUrl.replace(
-        `https://buket-soulmate.s3.ap-northeast-2.amazonaws.com/`, 
-        `s3://buket-soulmate/`
+        /^https:\/\/([^.]+)\.s3\.[^.]+\.amazonaws\.com\/(.*)$/, // 💡 유연한 S3 URI 변환
+        's3://$1/$2'
     );
     
+    if (!s3Uri.startsWith('s3://')) {
+        this.logger.error(`S3 URI 변환 실패: ${videoUrl}`);
+        throw new Error('S3 URI 변환에 실패했습니다.');
+    }
+
     const requestBody = {
-      videoUrl: s3Uri, // 👈 람다에게 s3:// URI를 전달
+      videoUrl: s3Uri,
     };
 
     this.logger.debug(`[VideoService] Lambda Request Body: ${JSON.stringify(requestBody)}`);
@@ -701,24 +705,32 @@ export class VideoService {
         'Content-Type': 'application/json',
       };
       
-      // --- 📍 [추가] (1) Lambda 처리 시간 측정 시작 ---
       const lambdaStartTime = Date.now();
-      this.logger.debug(`[LATENCY] (1) Lambda API 호출 시작... (URI: ${s3Uri})`); // 📍 로그 URI로 수정
+      this.logger.debug(`[LATENCY] (1) Lambda API 호출 시작... (URI: ${s3Uri})`);
       
       const response = await axios.post<any>(API_GATEWAY_URL, requestBody, { headers });
       
       const lambdaEndTime = Date.now();
       this.logger.debug(`[LATENCY] (1) Lambda API 처리 시간: ${lambdaEndTime - lambdaStartTime}ms`);
-      // --- 📍 Lambda 처리 시간 측정 끝 ---
 
       let responsePayload: LambdaFullResponse; 
       this.logger.debug(`[VideoService] Lambda Raw Response Data: ${JSON.stringify(response.data)}`);
-      if (response.data) {
+      
+      // 💡 [추가] Lambda 응답 파싱 강화
+      if (response.data && typeof response.data.body === 'string') {
+        try {
+            responsePayload = JSON.parse(response.data.body) as LambdaFullResponse;
+        } catch (parseError) {
+            this.logger.error(`Lambda 응답 (body 문자열) 파싱 실패: ${parseError}`);
+            responsePayload = response.data as LambdaFullResponse;
+        }
+      } else if (response.data) {
         responsePayload = response.data as LambdaFullResponse;
       } else {
-        this.logger.error(`API Gateway 응답 데이터가 유효하지 않습니다. 응답 데이터: ${JSON.stringify(response.data)}`);
+        this.logger.error(`API Gateway 응답 데이터가 유효하지 않습니다.`);
         throw new Error('API Gateway 응답 데이터가 유효하지 않습니다.');
       }
+      
       const summaryFromLambda =
         responsePayload.summary && Array.isArray(responsePayload.summary)
           ? responsePayload.summary
@@ -732,7 +744,7 @@ export class VideoService {
       );
       const timestamp = new Date().toISOString(); 
       return {
-        frameId: sessionId, 
+        frameId: `${sessionId}-${startTimestamp}`, // 💡 고유 ID 생성
         sessionId,
         frameUrl: videoUrl,
         emotions: emotionsForNest, 
@@ -740,6 +752,9 @@ export class VideoService {
       };
     } catch (error) {
       this.logger.error(`API Gateway 호출 실패 (세그먼트): ${error}`);
+      if (axios.isAxiosError(error) && error.response) {
+        this.logger.error(`Axios Error Details: ${JSON.stringify(error.response.data)}`);
+      }
       throw error;
     }
   }
