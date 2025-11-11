@@ -596,41 +596,39 @@ export class VideoService {
           })
           .map((llmEmotion: any) => {
             this.logger.debug(`[VideoService] 매핑 중인 llmEmotion: ${JSON.stringify(llmEmotion)}`);
-            const emotionString = String(llmEmotion.emotion || llmEmotion.type).toLowerCase(); // emotion 또는 type 사용
-            this.logger.debug(`[VideoService] 변환된 emotionString: ${emotionString}`);
 
-            const emotionEnum =
-              emotionStringToEnumMap[emotionString] || EmotionType.NEUTRAL;
-            this.logger.debug(`[VideoService] 매핑된 emotionEnum: ${emotionEnum}`);
+            // 1. EmotionType 결정 (LLM 응답의 emotion 또는 람다의 type 사용)
+            const emotionString = String(llmEmotion.emotion || llmEmotion.type).toLowerCase();
+            const emotionEnum = emotionStringToEnumMap[emotionString] || EmotionType.NEUTRAL;
+            this.logger.debug(`[VideoService] 변환된 emotionString: ${emotionString}, 매핑된 emotionEnum: ${emotionEnum}`);
 
-            let scoreText = '감지';
-            // LLM 응답에 score, percentage, intensity, value 중 하나가 있을 것으로 기대
+            // 2. ScoreText 결정 (LLM 응답의 다양한 점수 필드 처리)
+            let rawScore: number | undefined;
             if (llmEmotion.score !== undefined) {
-              scoreText = `${Number(llmEmotion.score).toFixed(0)}% 감지`;
+              rawScore = Number(llmEmotion.score);
             } else if (llmEmotion.percentage !== undefined) {
-              scoreText = `${Number(llmEmotion.percentage).toFixed(0)}% 감지`;
+              rawScore = Number(llmEmotion.percentage);
             } else if (llmEmotion.intensity !== undefined) {
-              scoreText = `${Number(llmEmotion.intensity * 100).toFixed(0)}% 감지`;
+              rawScore = Number(llmEmotion.intensity);
             } else if (llmEmotion.value !== undefined) {
-              scoreText = `${Number(llmEmotion.value).toFixed(0)}% 감지`;
+              rawScore = Number(llmEmotion.value);
             }
+            const scoreText = rawScore !== undefined ? `${rawScore.toFixed(0)}% 감지` : '감지';
             this.logger.debug(`[VideoService] 최종 scoreText: ${scoreText}`);
 
-            // LLM이 summary와 cause를 필수로 생성하도록 프롬프트 수정했으므로, 없으면 경고 로그
-            const summary = llmEmotion.summary;
-            const cause = llmEmotion.cause;
-
-            if (summary === undefined || cause === undefined) {
-                this.logger.warn(`[VideoService] LLM이 summary 또는 cause를 생성하지 못했습니다. (llmEmotion: ${JSON.stringify(llmEmotion)})`);
-                // TODO: 여기에 적절한 오류 처리 또는 사용자 알림 로직 추가 가능
-                // 예를 들어, throw new Error('LLM did not generate summary or cause');
-                // 현재는 경고만 남기고 진행 (기본값 할당하지 않음)
-            }
-
+            // 3. Summary 및 Cause 결정 (LLM이 제공하면 사용, 아니면 기본값 생성)
+            const finalSummary = llmEmotion.summary && String(llmEmotion.summary).trim() !== ''
+              ? llmEmotion.summary
+              : `${emotionString} 감정 ${scoreText} (LLM 요약 없음)`; // 기본값 생성
+            
+            const finalCause = llmEmotion.cause && String(llmEmotion.cause).trim() !== ''
+              ? llmEmotion.cause
+              : `대화 내용 기반 LLM 분석 결과 (LLM 원인 분석 없음)`; // 기본값 생성
+            
             const processed = {
-              emotion: emotionEnum, 
-              summary: summary || `LLM 미생성 (${emotionString} 감정)`, // 임시 기본값 (에러 처리 후 제거 예정)
-              cause: cause || `LLM 미생성 (대화 내용 기반)`, // 임시 기본값 (에러 처리 후 제거 예정)
+              emotion: emotionEnum,
+              summary: finalSummary,
+              cause: finalCause,
             };
             this.logger.debug(`[VideoService] 최종 processedEmotion: ${JSON.stringify(processed)}`);
             return processed;
