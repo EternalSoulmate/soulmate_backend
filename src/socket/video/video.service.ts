@@ -617,18 +617,24 @@ export class VideoService {
             this.logger.debug(`[VideoService] 최종 scoreText: ${scoreText}`);
 
             // 3. Summary 및 Cause 결정 (LLM이 제공하면 사용, 아니면 기본값 생성)
-            const finalSummary = llmEmotion.summary && String(llmEmotion.summary).trim() !== ''
-              ? llmEmotion.summary
-              : `${emotionString} 감정 ${scoreText} (LLM 요약 없음)`; // 기본값 생성
-            
-            const finalCause = llmEmotion.cause && String(llmEmotion.cause).trim() !== ''
-              ? llmEmotion.cause
-              : `대화 내용 기반 LLM 분석 결과 (LLM 원인 분석 없음)`; // 기본값 생성
-            
+            const summary = llmEmotion.summary;
+            const cause = llmEmotion.cause;
+
+            if (summary === undefined || summary === null || String(summary).trim() === '') {
+                const errorMessage = `[VideoService] LLM이 summary를 생성하지 못했거나 비어있습니다. (llmEmotion: ${JSON.stringify(llmEmotion)})`;
+                this.logger.error(errorMessage);
+                throw new Error(errorMessage);
+            }
+            if (cause === undefined || cause === null || String(cause).trim() === '') {
+                const errorMessage = `[VideoService] LLM이 cause를 생성하지 못했거나 비어있습니다. (llmEmotion: ${JSON.stringify(llmEmotion)})`;
+                this.logger.error(errorMessage);
+                throw new Error(errorMessage);
+            }
+
             const processed = {
               emotion: emotionEnum,
-              summary: finalSummary,
-              cause: finalCause,
+              summary: summary,
+              cause: cause,
             };
             this.logger.debug(`[VideoService] 최종 processedEmotion: ${JSON.stringify(processed)}`);
             return processed;
