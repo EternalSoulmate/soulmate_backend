@@ -584,14 +584,24 @@ export class VideoService {
       let processedEmotionData: EmotionData[] = [];
 
       if (finalDiary.emotionData && Array.isArray(finalDiary.emotionData)) {
+        this.logger.debug(`[VideoService] Raw LLM EmotionData for processing: ${JSON.stringify(finalDiary.emotionData)}`);
         // (any) 캐스팅으로 TypeScript 오류 회피
         processedEmotionData = (finalDiary.emotionData as any[])
-          .filter((llmEmotion) => llmEmotion && llmEmotion.emotion)
+          .filter((llmEmotion) => {
+            const isValid = llmEmotion && llmEmotion.emotion;
+            if (!isValid) {
+              this.logger.warn(`[VideoService] 필터링된 LLM Emotion (유효하지 않음): ${JSON.stringify(llmEmotion)}`);
+            }
+            return isValid;
+          })
           .map((llmEmotion: any) => {
+            this.logger.debug(`[VideoService] 매핑 중인 llmEmotion: ${JSON.stringify(llmEmotion)}`);
             const emotionString = String(llmEmotion.emotion).toLowerCase();
+            this.logger.debug(`[VideoService] 변환된 emotionString: ${emotionString}`);
 
             const emotionEnum =
               emotionStringToEnumMap[emotionString] || EmotionType.NEUTRAL;
+            this.logger.debug(`[VideoService] 매핑된 emotionEnum: ${emotionEnum}`);
 
             let scoreText = '감지';
             if (llmEmotion.summary !== undefined) {
@@ -605,12 +615,15 @@ export class VideoService {
             } else if (llmEmotion.intensity !== undefined) { // 💡 intensity 필드 처리
               scoreText = `${Number(llmEmotion.intensity * 100).toFixed(0)}% 감지`; // 백분율로 변환
             }
+            this.logger.debug(`[VideoService] 최종 scoreText: ${scoreText}`);
 
-            return {
+            const processed = {
               emotion: emotionEnum, 
               summary: `${emotionString} 감정 ${scoreText}`,
               cause: '대화 내용 기반 LLM 분석 결과',
             };
+            this.logger.debug(`[VideoService] 최종 processedEmotion: ${JSON.stringify(processed)}`);
+            return processed;
           });
       } else {
         this.logger.warn(
