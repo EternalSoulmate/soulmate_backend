@@ -137,7 +137,13 @@ export class DiaryPrompts {
       {
         "todayDiary": "오늘 하루를 총정리하는 최종 일기...",
         "advice": "대화 전체 내용을 바탕으로 한 따뜻한 조언...",
-        "emotionData": ${JSON.stringify(emotionSummary)}
+        "emotionData": [
+          {
+            "emotion": "감정의 타입 (예: happiness, sadness)",
+            "summary": "해당 감정에 대한 LLM의 짧은 요약 (한국어)",
+            "cause": "해당 감정의 원인 또는 관련 대화 내용 (한국어)"
+          }
+        ]
       }
     `;
   }
