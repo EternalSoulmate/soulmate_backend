@@ -119,7 +119,7 @@ export class DiaryPrompts {
     const emotionSummaryText = emotionSummary
       .map((e) => `${e.type}: ${(e.score * 100).toFixed(0)}%`)
       .join(', ');
-    
+    //
     // 기존 DiaryPrompts.getFinalDiaryPrompt의 로직을 그대로 가져옴
     return `
       오늘 하루 대화가 종료되었습니다.
