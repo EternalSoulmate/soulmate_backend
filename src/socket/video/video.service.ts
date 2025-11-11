@@ -588,7 +588,7 @@ export class VideoService {
         // (any) 캐스팅으로 TypeScript 오류 회피
         processedEmotionData = (finalDiary.emotionData as any[])
           .filter((llmEmotion) => {
-            const isValid = llmEmotion && llmEmotion.emotion;
+            const isValid = llmEmotion && llmEmotion.type;
             if (!isValid) {
               this.logger.warn(`[VideoService] 필터링된 LLM Emotion (유효하지 않음): ${JSON.stringify(llmEmotion)}`);
             }
@@ -596,7 +596,7 @@ export class VideoService {
           })
           .map((llmEmotion: any) => {
             this.logger.debug(`[VideoService] 매핑 중인 llmEmotion: ${JSON.stringify(llmEmotion)}`);
-            const emotionString = String(llmEmotion.emotion).toLowerCase();
+            const emotionString = String(llmEmotion.type).toLowerCase();
             this.logger.debug(`[VideoService] 변환된 emotionString: ${emotionString}`);
 
             const emotionEnum =
