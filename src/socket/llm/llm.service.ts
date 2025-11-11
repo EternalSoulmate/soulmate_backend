@@ -33,6 +33,7 @@ export class LLMService {
     } else {
       this.logger.debug(`[LLMService] GEMINI_API_KEY 로드됨 (길이: ${apiKey.length}자)`); // 💡 API 키 로드 확인 로그
     }
+    this.logger.debug(`[LLMService] 설정된 LLM_MIN_API_CALL_INTERVAL: ${this.MIN_API_CALL_INTERVAL}ms`); // 💡 실제 적용 값 로그 추가
     
     this.genAI = new GoogleGenerativeAI(apiKey);
   }

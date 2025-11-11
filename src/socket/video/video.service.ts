@@ -262,6 +262,7 @@ export class VideoService {
           sessionId,
           transcription,
           { provider: 'gemini', model: 'gemini-2.0-flash-lite' },
+          'VideoService.processAudioFrame', // 💡 호출자 정보 전달
         );
         return transcription;
       } else {
@@ -499,7 +500,12 @@ export class VideoService {
     this.logger.debug(`[VideoService] generateRealtimeDiaryFromEmotion called for sessionId: ${sessionId}, emotions: ${JSON.stringify(emotions)}`);
     try {
       this.llmService.setCurrentSessionId(sessionId); // 💡 [추가] 실시간 일기 생성 전 세션 ID 설정
-      await this.llmService.generateRealtimeDiaryStream(sessionId, emotions);
+      // 💡 [수정] generateRealtimeDiaryStream에 호출자 정보 전달
+      await this.llmService.generateRealtimeDiaryStream(
+        sessionId,
+        emotions,
+        'VideoService.generateRealtimeDiaryFromEmotion',
+      );
       this.logger.debug(`[VideoService] Realtime Diary Stream 요청 완료`);
       
     } catch (error) {
