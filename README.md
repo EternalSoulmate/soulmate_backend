@@ -8,7 +8,7 @@ This is the backend repository for the Soulmate application. It is built with Ne
 - **Video & Audio Streaming**: Real-time video and audio capture and transmission via Socket.IO.
 - **Speech-to-Text (STT)**: Integration with Google Cloud Speech-to-Text for converting audio streams to text.
 - **Large Language Model (LLM) Integration**:
-    - Real-time diary generation based on user utterances and detected emotions using Google Gemini (gemini-2.5-flash-lite).
+    - Real-time diary generation based on user utterances and detected emotions using Google Gemini (gemini-2.0-flash-lite).
     - Final diary generation and personalized advice at the end of a session.
     - Emotion analysis from video segments.
 - **Diary Management**: Create, update, and retrieve diary entries.
@@ -59,11 +59,11 @@ GOOGLE_CLOUD_KEYFILE_PATH=/path/to/your/google-cloud-keyfile.json # Absolute pat
 
 # Google Gemini LLM Configuration
 GEMINI_API_KEY=your-gemini-api-key
-LLM_FLASH_MODEL=gemini-2.5-flash-lite
-LLM_DIARY_MODEL=gemini-2.5-flash-lite
-LLM_REALTIME_DIARY_MODEL=gemini-2.5-flash-lite
-LLM_EMOTION_MODEL=gemini-2.5-flash-lite
-LLM_CUSTOM_PROMPT_MODEL=gemini-2.5-flash-lite
+LLM_FLASH_MODEL=gemini-2.0-flash-lite
+LLM_DIARY_MODEL=gemini-2.0-flash-lite
+LLM_REALTIME_DIARY_MODEL=gemini-2.0-flash-lite
+LLM_EMOTION_MODEL=gemini-2.0-flash-lite
+LLM_CUSTOM_PROMPT_MODEL=gemini-2.0-flash-lite
 LLM_MIN_API_CALL_INTERVAL=6000 # Minimum interval between LLM API calls in milliseconds
 
 # AI API Gateway for video analysis

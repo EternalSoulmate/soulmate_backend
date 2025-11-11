@@ -3,6 +3,10 @@ FROM node:20-alpine AS development
 
 WORKDIR /usr/src/app
 
+# KST (Korean Standard Time) 타임존 설정
+ENV TZ=Asia/Seoul
+RUN ln -snf /usr/share/zoneinfo/$TZ /etc/localtime && echo $TZ > /etc/timezone
+
 # FFmpeg가 root 권한으로 실행되도록 설정
 USER root
 
