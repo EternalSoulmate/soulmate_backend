@@ -261,7 +261,7 @@ export class VideoService {
         await this.llmService.callGeminiWithHistory(
           sessionId,
           transcription,
-          { provider: 'gemini', model: 'gemini-2.0-flash-lite' },
+          { provider: 'gemini', model: 'gemini-2.5-flash-lite' },
         );
         return transcription;
       } else {
