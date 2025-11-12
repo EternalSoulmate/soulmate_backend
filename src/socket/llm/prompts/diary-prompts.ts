@@ -32,6 +32,7 @@ export class DiaryPrompts {
       ${conversationTranscript}
       
       [요청]
+      100자로 제한하여 응답해주세요.
       아래 JSON 형식을 "반드시" 준수하여 응답해주세요.
       {
         "todayDiary": "오늘 하루를 요약하는 공감 일기...",
