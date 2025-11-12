@@ -116,7 +116,7 @@ export class LLMService {
       }
       this.lastApiCallTime = Date.now();
       
-      const modelName = config?.model || process.env.LLM_FLASH_MODEL || 'gemini-2.0-flash-lite'; 
+      const modelName = config?.model || process.env.LLM_FLASH_MODEL || 'gemini-2.0-flash'; 
       const model = this.genAI.getGenerativeModel({ model: modelName, systemInstruction }); 
       this.logger.debug(`🤖 Gemini API 호출 시작 (단발성 - ${callerInfo}): ${modelName} (Session ID: ${this.currentSessionId || 'N/A'})`); // 💡 호출자 정보 로그에 추가
       if (systemInstruction) {
@@ -174,7 +174,7 @@ export class LLMService {
         await new Promise(resolve => setTimeout(resolve, waitTime));
       }
       this.lastApiCallTime = Date.now();
-      const modelName = config?.model || process.env.LLM_FLASH_MODEL || 'gemini-2.0-flash-lite';
+      const modelName = config?.model || process.env.LLM_FLASH_MODEL || 'gemini-2.0-flash';
       
       const model = this.genAI.getGenerativeModel({ 
         model: modelName,
@@ -290,7 +290,7 @@ export class LLMService {
       try {
         responseText = await this.callGemini(prompt, {
           provider: 'gemini',
-          model: process.env.LLM_DIARY_MODEL || process.env.LLM_FLASH_MODEL || 'gemini-2.0-flash-lite', 
+          model: process.env.LLM_DIARY_MODEL || process.env.LLM_FLASH_MODEL || 'gemini-2.0-flash', 
           temperature: Number(process.env.LLM_DIARY_TEMPERATURE) || 0.8,
           maxTokens: Number(process.env.LLM_DIARY_MAX_TOKENS) || 2000,
         }, systemInstruction, callerInfo); // 💡 호출자 정보 전달
@@ -334,7 +334,7 @@ export class LLMService {
       const systemInstruction = this.getSystemInstruction(dominantEmotion);
       try {
         responseText = await this.callGemini(prompt, {
-          model: process.env.LLM_EMOTION_MODEL || process.env.LLM_FLASH_MODEL || 'gemini-2.0-flash-lite',
+          model: process.env.LLM_EMOTION_MODEL || process.env.LLM_FLASH_MODEL || 'gemini-2.0-flash',
         }, systemInstruction, callerInfo); // 💡 호출자 정보 전달
       } catch (llmError: any) {
         this.logger.error(`LLM 호출 실패 (analyzeEmotions): ${llmError?.message || llmError}`);
@@ -377,7 +377,7 @@ export class LLMService {
     const prompt = DiaryPrompts.getCustomPrompt(template, variables);
     const newConfig = {
       ...config,
-      model: config?.model || process.env.LLM_CUSTOM_PROMPT_MODEL || process.env.LLM_FLASH_MODEL || 'gemini-2.0-flash-lite',
+      model: config?.model || process.env.LLM_CUSTOM_PROMPT_MODEL || process.env.LLM_FLASH_MODEL || 'gemini-2.0-flash',
     };
     return this.callGemini(prompt, newConfig);
   }
@@ -407,7 +407,7 @@ export class LLMService {
     const emotionSummaryLine = emotions.map(e => `${e.type}(${(e.score * 100).toFixed(0)}%)`).join(', ');
     const dominantEmotion = emotions.sort((a, b) => b.score - a.score)[0].type;
     const systemInstruction = this.getSystemInstruction(dominantEmotion);
-    const modelName = process.env.LLM_REALTIME_DIARY_MODEL || process.env.LLM_FLASH_MODEL || 'gemini-2.0-flash-lite';
+    const modelName = process.env.LLM_REALTIME_DIARY_MODEL || process.env.LLM_FLASH_MODEL || 'gemini-2.0-flash';
     const model = this.genAI.getGenerativeModel({ 
       model: modelName, 
       systemInstruction 
@@ -509,7 +509,7 @@ export class LLMService {
         this.logger.debug(`[LLMService] (Final Diary) LLM 호출 시작 (Session: ${sessionId}, API: callGemini)`); // 💡 API 종류 로그 추가
         responseText = await this.callGemini(prompt, {
           provider: 'gemini',
-          model: process.env.LLM_FINAL_DIARY_MODEL || process.env.LLM_FLASH_MODEL || 'gemini-2.0-flash-lite',
+          model: process.env.LLM_FINAL_DIARY_MODEL || process.env.LLM_FLASH_MODEL || 'gemini-2.0-flash',
           temperature: Number(process.env.LLM_FINAL_DIARY_TEMPERATURE) || 0.7,
           maxTokens: Number(process.env.LLM_FINAL_DIARY_MAX_TOKENS) || 1000,
         }, systemInstruction, 'generateFinalDiary'); // 💡 호출자 정보 전달

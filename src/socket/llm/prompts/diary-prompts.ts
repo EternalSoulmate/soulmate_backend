@@ -137,7 +137,7 @@ export class DiaryPrompts {
       그렇지 않으면 백앤드 서버가 작동하지 않습니다.
       
       emotionData 배열의 각 객체는 다음 필드를 반드시 포함해야 합니다:
-      - "emotion": 람다에서 분석된 감정의 타입 (예: happiness, sadness, wound). 이 필드는 람다의 'type'을 그대로 사용합니다.
+      - "emotion": 람다에서 분석된 감정의 타입 (예: happiness, sadness, wound, anger, anxiety, neutral, panic). 이 필드는 람다의 'type'을 그대로 사용합니다.
       - "score": 람다에서 분석된 감정의 점수 (0-100 사이의 숫자). 이 필드는 람다의 'score'를 그대로 0-100 범위의 정수로 변환하여 사용합니다.
       - "summary": 해당 감정이 오늘 하루 대화에 어떻게 나타났는지에 대한 LLM의 짧은 요약 (한국어, 20자 이내, 필수). 비워둘 수 없습니다.
       - "cause": 해당 감정의 주요 원인 또는 대화 속 구체적인 상황을 한국어로 30자 이내로 작성 (필수). 비워둘 수 없습니다.
