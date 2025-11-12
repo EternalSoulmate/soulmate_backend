@@ -214,7 +214,7 @@ export class VideoService {
         encoding:
           protos.google.cloud.speech.v1.RecognitionConfig.AudioEncoding
             .WEBM_OPUS,
-        sampleRateHertz: 48000,
+        sampleRateHertz: 44100,
         languageCode: 'ko-KR',
         enableAutomaticPunctuation: true,
       };
