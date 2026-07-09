@@ -1,9 +1,9 @@
-import { Module } from "@nestjs/common";
-import { CommandModule, CommandService } from "nestjs-command";
-import { UsersModule } from "../../users/users.module";
-import { UserSeeding } from "./user.seeding";
-import { DatabaseModule } from "../databases/database.module";
-import { NestFactory } from "@nestjs/core";
+import { Module } from '@nestjs/common';
+import { CommandModule, CommandService } from 'nestjs-command';
+import { UsersModule } from '../../users/users.module';
+import { UserSeeding } from './user.seeding';
+import { DatabaseModule } from '../databases/database.module';
+import { NestFactory } from '@nestjs/core';
 
 @Module({
   imports: [CommandModule, UsersModule, DatabaseModule],
@@ -17,7 +17,7 @@ async function bootstrap() {
   const commandService = app.get(CommandService);
 
   const seedType = process.argv[2];
-  const count = process.argv[3] || "1";
+  const count = process.argv[3] || '1';
 
   await commandService.exec([`${seedType}:seed`, count]);
 

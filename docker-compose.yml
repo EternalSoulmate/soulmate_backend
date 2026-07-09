@@ -34,9 +34,17 @@ services:
       - ./responsive-ray-476506-p5-1e58509091ca.json:/usr/src/app/responsive-ray-476506-p5-1e58509091ca.json
     networks:
       - soulmate_network
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:3000/"]
+      interval: 20s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
     depends_on:
-      - postgres
-      - redis
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
 
   postgres:
     container_name: soulmate_db
@@ -52,6 +60,15 @@ services:
     networks:
       - soulmate_network
     restart: always
+    healthcheck:
+      test:
+        [
+          "CMD-SHELL",
+          "pg_isready -U ${DB_USERNAME:-postgres} -d ${DB_NAME:-soulmate}",
+        ]
+      interval: 10s
+      timeout: 5s
+      retries: 10
 
   redis:
     container_name: soulmate_redis
@@ -59,11 +76,16 @@ services:
     ports:
       - "${REDIS_LOCAL_PORT:-6380}:6379"
     command: redis-server --requirepass ${REDIS_PASSWORD:-redis_password}
-    # [수정] 'volumes:' 블록 전체를 삭제 (또는 주석 처리)
-    # volumes:
-    #   - redis_data:/data
+    volumes:
+      - redis_data:/data
     networks:
       - soulmate_network
+    healthcheck:
+      test:
+        ["CMD", "redis-cli", "-a", "${REDIS_PASSWORD:-redis_password}", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
 
 networks:
   soulmate_network:
@@ -71,3 +93,4 @@ networks:
 
 volumes:
   postgres_data:
+  redis_data:

@@ -1,15 +1,20 @@
 import { PutObjectCommand, S3Client, S3ClientConfig } from "@aws-sdk/client-s3";
 import { DatabaseConnection } from "../database.interface";
+import { Injectable, Logger, OnModuleDestroy, OnModuleInit } from "@nestjs/common";
 
 type S3Config = S3ClientConfig;
 
-export class S3Connection implements DatabaseConnection<S3Client> {
-  private connection: S3Client;
+@Injectable()
+export class S3Connection implements DatabaseConnection<S3Client>, OnModuleInit, OnModuleDestroy {
+  private connection: S3Client | null = null;
+
   private readonly config: S3Config;
+
+  private readonly logger = new Logger(S3Connection.name);
 
   constructor() {
     this.config = {
-      region: process.env.AWS_REGION,
+      region: process.env.AWS_REGION || 'ap-northeast-2',
       credentials: {
         accessKeyId: process.env.AWS_ACCESS_KEY_ID,
         secretAccessKey: process.env.AWS_SECRET_ACCESS_KEY,
@@ -17,16 +22,33 @@ export class S3Connection implements DatabaseConnection<S3Client> {
     };
   }
 
+  async onModuleInit(): Promise<void> {
+    await this.connect();
+  }
+
+  async onModuleDestroy(): Promise<void> {
+    await this.disconnect();
+  }
+
   async connect(): Promise<void> {
-    this.connection = new S3Client(this.config);
-    await this.connection.config.credentials();
+    if (!this.connection) {
+      this.connection = new S3Client(this.config);
+      this.logger.log('S3 client initialized');
+    }
   }
 
   async disconnect(): Promise<void> {
-    await this.connection?.destroy();
+    if (this.connection) {
+      this.connection.destroy();
+      this.connection = null;
+      this.logger.log('S3 client disconnected');
+    }
   }
 
   getConnection(): S3Client {
+    if (!this.connection) {
+      this.connection = new S3Client(this.config);
+    }
     return this.connection;
   }
 
@@ -35,19 +57,30 @@ export class S3Connection implements DatabaseConnection<S3Client> {
   }
 
   async saveUserImage(userImage: Express.Multer.File): Promise<string> {
+    const bucketName =
+      process.env.AWS_S3_BUCKET_NAME || process.env.S3_BUCKET_NAME;
+    if (!bucketName) {
+      throw new Error(
+        "S3 bucket is not configured. Set AWS_S3_BUCKET_NAME or S3_BUCKET_NAME.",
+      );
+    }
+
+    if (!this.connection) {
+      await this.connect();
+    }
+
     const key = `users/${Date.now()}-${userImage.originalname}`;
 
-    await this.connection.send(
+    await this.getConnection().send(
       new PutObjectCommand({
-        Bucket: "image",
+        Bucket: bucketName,
         Key: key,
         Body: userImage.buffer,
         ContentType: userImage.mimetype,
-      })
+      }),
     );
 
-    // 직접 S3 URL 생성
-    const imageUrl = `https://${process.env.AWS_BUCKET}.s3.${process.env.AWS_REGION}.amazonaws.com/${key}`;
+    const imageUrl = `https://${bucketName}.s3.${process.env.AWS_REGION}.amazonaws.com/${key}`;
 
     return imageUrl;
   }

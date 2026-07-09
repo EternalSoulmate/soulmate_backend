@@ -1,5 +1,5 @@
 import { Injectable, Logger, Inject, forwardRef } from '@nestjs/common';
-import { GoogleGenerativeAI } from '@google/generative-ai';
+import { GoogleGenerativeAI, GenerativeModel } from '@google/generative-ai';
 import { ConfigService } from '@nestjs/config';
 import {
   LLMConfig,
@@ -7,21 +7,25 @@ import {
   GeminiMessage,
   DiaryGenerationRequest,
   DiaryGenerationResponse,
-} from './type/llm.types'; // 💡 수정된 타입 임포트
+  EmotionAnalysisResult,
+  CustomPromptVariables,
+} from './type/llm.types';
 import { DiaryPrompts } from './prompts/diary-prompts';
 import { LambdaEmotionType } from '../video/type/video.types';
 import { VideoGateway } from '../video/video.gateway';
-import { Namespace } from 'socket.io';
 
 @Injectable()
 export class LLMService {
   private readonly logger = new Logger(LLMService.name);
+
   private readonly genAI: GoogleGenerativeAI;
   
   private conversationHistory = new Map<string, GeminiMessage[]>();
   
   private lastApiCallTime = 0;
+
   private readonly MIN_API_CALL_INTERVAL = Number(process.env.LLM_MIN_API_CALL_INTERVAL) || 10000; // 💡 6초 -> 10초로 증가
+
   constructor(
     private readonly configService: ConfigService,
     @Inject(forwardRef(() => VideoGateway)) public readonly videoGateway: VideoGateway,
@@ -37,6 +41,7 @@ export class LLMService {
     
     this.genAI = new GoogleGenerativeAI(apiKey);
   }
+
   private getSystemInstruction(emotion: string): string {
     // ... (이하 동일, 내용 생략) ...
     switch (emotion.toUpperCase()) {
@@ -57,9 +62,8 @@ export class LLMService {
     }
   }
   
-  // 💡 [추가] 스트리밍 LLM 호출을 위한 내부 헬퍼 함수
   private async _callGeminiStream(
-    model: any, // GenerativeModel 인스턴스
+    model: GenerativeModel,
     prompt: string,
     callerInfo: string = 'Unknown',
     sessionId: string | undefined,
@@ -75,11 +79,11 @@ export class LLMService {
       }
       this.lastApiCallTime = Date.now();
       
-      this.logger.debug(`🤖 Gemini API 호출 시작 (스트리밍 - ${callerInfo}): ${model.modelName} (Session ID: ${sessionId || 'N/A'})`);
+      this.logger.debug(`🤖 Gemini API 호출 시작 (스트리밍 - ${callerInfo}) (Session ID: ${sessionId || 'N/A'})`);
       this.logger.debug(`➡️ LLM 입력 프롬프트: \n${prompt.substring(0, 500)}...`);
       
       const streamStartTime = Date.now();
-      this.logger.debug(`[LATENCY] (3) (Stream-Text) LLM API 호출 시작...`);
+      this.logger.debug('[LATENCY] (3) (Stream-Text) LLM API 호출 시작...');
       
       const resultStream = await model.generateContentStream(prompt);
       
@@ -88,10 +92,11 @@ export class LLMService {
       this.logger.debug(`✅ Gemini 스트림 응답 성공 (스트리밍 - ${callerInfo})`);
       
       return resultStream;
-    } catch (error: any) {
+    } catch (error: unknown) {
       this.logger.error(`❌ Gemini 스트리밍 API 호출 실패 (${callerInfo})`);
-      this.logger.error(`에러: ${error?.message || error}`);
-      if (error.stack) {
+      const errorMessage = error instanceof Error ? error.message : String(error);
+      this.logger.error(`에러: ${errorMessage}`);
+      if (error instanceof Error && error.stack) {
         this.logger.error(`Stack: ${error.stack}`);
       }
       throw error;
@@ -104,58 +109,77 @@ export class LLMService {
     systemInstruction?: string,
     callerInfo: string = 'Unknown', // 💡 호출자 정보 파라미터 추가
   ): Promise<string> {
-    // ... (이하 동일, 내용 생략) ...
-    try {
-      const now = Date.now();
-      const timeSinceLastCall = now - this.lastApiCallTime;
-      
-      if (timeSinceLastCall < this.MIN_API_CALL_INTERVAL) {
-        const waitTime = this.MIN_API_CALL_INTERVAL - timeSinceLastCall;
-        this.logger.debug(`⏸️ Rate limiting (flash - ${callerInfo}): ${waitTime}ms 대기 중... (Session ID: ${this.currentSessionId || 'N/A'})`); // 💡 호출자 정보 로그에 추가
-        await new Promise(resolve => setTimeout(resolve, waitTime));
-      }
-      this.lastApiCallTime = Date.now();
-      
-      const modelName = config?.model || process.env.LLM_FLASH_MODEL || 'gemini-2.5-flash-lite'; 
-      const model = this.genAI.getGenerativeModel({ model: modelName, systemInstruction }); 
-      this.logger.debug(`🤖 Gemini API 호출 시작 (단발성 - ${callerInfo}): ${modelName} (Session ID: ${this.currentSessionId || 'N/A'})`); // 💡 호출자 정보 로그에 추가
-      if (systemInstruction) {
-        this.logger.debug(`➡️ LLM 시스템 명령어: ${systemInstruction.substring(0, 200)}...`);
-      }
-      this.logger.debug(`➡️ LLM 입력 프롬프트: \n${prompt.substring(0, 500)}...`);
-      
-      const llmStartTime = Date.now();
-      this.logger.debug(`[LATENCY] (3) (callGemini) LLM API 호출 시작...`);
+    const maxRetries = Number(process.env.LLM_MAX_RETRIES) || 3;
+    const baseDelay = Number(process.env.LLM_RETRY_DELAY_MS) || 1000;
+    
+    for (let attempt = 1; attempt <= maxRetries; attempt++) {
+      try {
+        const now = Date.now();
+        const timeSinceLastCall = now - this.lastApiCallTime;
+        
+        if (timeSinceLastCall < this.MIN_API_CALL_INTERVAL) {
+          const waitTime = this.MIN_API_CALL_INTERVAL - timeSinceLastCall;
+          this.logger.debug(`⏸️ Rate limiting (flash - ${callerInfo}): ${waitTime}ms 대기 중... (Session ID: ${this.currentSessionId || 'N/A'})`); // 💡 호출자 정보 로그에 추가
+          await new Promise(resolve => setTimeout(resolve, waitTime));
+        }
+        this.lastApiCallTime = Date.now();
+        
+        const modelName = config?.model || process.env.LLM_FLASH_MODEL || 'gemini-2.5-flash-lite'; 
+        const model = this.genAI.getGenerativeModel({ model: modelName, systemInstruction }); 
+        this.logger.debug(`🤖 Gemini API 호출 시작 (단발성 - ${callerInfo}): ${modelName} (Session ID: ${this.currentSessionId || 'N/A'})`); // 💡 호출자 정보 로그에 추가
+        if (systemInstruction) {
+          this.logger.debug(`➡️ LLM 시스템 명령어: ${systemInstruction.substring(0, 200)}...`);
+        }
+        this.logger.debug(`➡️ LLM 입력 프롬프트: \n${prompt.substring(0, 500)}...`);
+        
+        const llmStartTime = Date.now();
+        this.logger.debug('[LATENCY] (3) (callGemini) LLM API 호출 시작...');
 
-      const result = await model.generateContent(prompt);
-      
-      const llmEndTime = Date.now();
-      this.logger.debug(`[LATENCY] (3) (callGemini) LLM API 처리 시간: ${llmEndTime - llmStartTime}ms`);
-      
-      const response = result.response;
-      
-      if (!response) {
+        const result = await model.generateContent(prompt);
+        
+        const llmEndTime = Date.now();
+        this.logger.debug(`[LATENCY] (3) (callGemini) LLM API 처리 시간: ${llmEndTime - llmStartTime}ms`);
+        
+        const response = result.response;
+        
+        if (!response) {
           throw new Error('Gemini API 응답이 비어 있습니다.');
-      }      
-      
-      const text = response.text();
-      
-      if (typeof text !== 'string') {
+        }      
+        
+        const text = response.text();
+        
+        if (typeof text !== 'string') {
           throw new Error('Gemini 응답에서 텍스트를 추출할 수 없습니다.');
+        }
+        this.logger.debug(`⬅️ LLM 원시 응답 텍스트: ${text.substring(0, 500)}...`);
+        this.logger.debug(`✅ Gemini 응답 성공 (${text.length}자)`);
+        
+        return text;
+      } catch (error: unknown) {
+        this.logger.error(`❌ Gemini API 호출 실패 (Attempt ${attempt}/${maxRetries})`);
+        const errorMessage = error instanceof Error ? error.message : String(error);
+        this.logger.error(`에러: ${errorMessage}`);
+        
+        const errorStatus = (error as { status?: number })?.status;
+        if (errorStatus === 400 || errorStatus === 401 || errorStatus === 403) {
+          this.logger.error('Client error, not retrying');
+          throw error;
+        }
+        
+        if (attempt < maxRetries) {
+          const delay = baseDelay * Math.pow(2, attempt - 1); // Exponential backoff
+          this.logger.warn(`Retrying in ${delay}ms...`);
+          await new Promise(resolve => setTimeout(resolve, delay));
+        } else {
+          this.logger.error('Max retries reached, giving up');
+          throw error;
+        }
       }
-      this.logger.debug(`⬅️ LLM 원시 응답 텍스트: ${text.substring(0, 500)}...`);
-      this.logger.debug(`✅ Gemini 응답 성공 (${text.length}자)`);
-      
-      return text;
-    } catch (error: any) {
-      this.logger.error(`❌ Gemini API 호출 실패`);
-      this.logger.error(`에러: ${error?.message || error}`);
-      if (error.stack) {
-        this.logger.error(`Stack: ${error.stack}`);
-      }
-      throw error;
     }
+    
+    throw new Error('Max retries exceeded');
   }
+
   async callGeminiWithHistory(
     sessionId: string,
     userMessage: string,
@@ -178,7 +202,7 @@ export class LLMService {
       
       const model = this.genAI.getGenerativeModel({ 
         model: modelName,
-        systemInstruction: systemInstruction 
+        systemInstruction: systemInstruction, 
       });
       
       const RECENT_HISTORY_LIMIT = 6; 
@@ -201,7 +225,7 @@ export class LLMService {
       });
 
       const llmStartTime = Date.now();
-      this.logger.debug(`[LATENCY] (3) (callGeminiWithHistory) LLM API 호출 시작...`);
+      this.logger.debug('[LATENCY] (3) (callGeminiWithHistory) LLM API 호출 시작...');
 
       const result = await chat.sendMessage(userMessage);
 
@@ -210,13 +234,13 @@ export class LLMService {
 
       const response = result.response;
       if (!response) {
-          throw new Error('Gemini API 응답이 비어 있습니다 (sendMessage)');
+        throw new Error('Gemini API 응답이 비어 있습니다 (sendMessage)');
       }
       
       const text = response.text();
       
       if (typeof text !== 'string') {
-          throw new Error('Gemini 응답에서 텍스트를 추출할 수 없습니다 (sendMessage)');
+        throw new Error('Gemini 응답에서 텍스트를 추출할 수 없습니다 (sendMessage)');
       }
       this.logger.debug(`⬅️ LLM 원시 응답 텍스트 (대화 기반): ${text.substring(0, 500)}...`);
       
@@ -235,16 +259,18 @@ export class LLMService {
       ]);
       this.logger.debug(`✅ 대화 저장 완료: ${sessionId} (총 ${history.length + 2}개 메시지)`);
       return text;
-    } catch (error: any) {
-      this.logger.error(`❌ 대화 기반 Gemini API 호출 실패`);
+    } catch (error: unknown) {
+      this.logger.error('❌ 대화 기반 Gemini API 호출 실패');
       this.logger.error(`세션 ID: ${sessionId}`);
-      this.logger.error(`에러: ${error?.message || error}`);
-      if (error.stack) {
+      const errorMessage = error instanceof Error ? error.message : String(error);
+      this.logger.error(`에러: ${errorMessage}`);
+      if (error instanceof Error && error.stack) {
         this.logger.error(`Stack: ${error.stack}`);
       }
       throw error;
     }
   }
+
   initializeConversation(sessionId: string, systemPrompt?: string): void {
     // ... (이하 동일, 내용 생략) ...
     if (systemPrompt) {
@@ -257,15 +283,18 @@ export class LLMService {
     }
     this.logger.debug(`🎬 대화 세션 초기화: ${sessionId}`);
   }
+
   getConversationHistory(sessionId: string): GeminiMessage[] {
     // ... (이하 동일, 내용 생략) ...
     return this.conversationHistory.get(sessionId) || [];
   }
+
   clearConversation(sessionId: string): void {
     // ... (이하 동일, 내용 생략) ...
     this.conversationHistory.delete(sessionId);
     this.logger.debug(`🗑️ 대화 세션 삭제: ${sessionId}`);
   }
+
   getConversationTranscript(sessionId: string): string {
     // ... (이하 동일, 내용 생략) ...
     const history = this.conversationHistory.get(sessionId) || [];
@@ -273,6 +302,7 @@ export class LLMService {
       .map(msg => `[${msg.role === 'user' ? '사용자' : 'AI'}]: ${msg.parts[0]?.text || ''}`)
       .join('\n\n');
   }
+
   async generateDiary(
     request: DiaryGenerationRequest,
     callerInfo: string = 'Unknown', // 💡 호출자 정보 파라미터 추가
@@ -294,14 +324,15 @@ export class LLMService {
           temperature: Number(process.env.LLM_DIARY_TEMPERATURE) || 0.8,
           maxTokens: Number(process.env.LLM_DIARY_MAX_TOKENS) || 2000,
         }, systemInstruction, callerInfo); // 💡 호출자 정보 전달
-      } catch (llmError: any) {
-        this.logger.error(`LLM 호출 실패 (generateDiary): ${llmError?.message || llmError}`);
+      } catch (llmError: unknown) {
+        const errorMessage = llmError instanceof Error ? llmError.message : String(llmError);
+        this.logger.error(`LLM 호출 실패 (generateDiary): ${errorMessage}`);
         throw llmError;
       }
       const jsonText = this.extractJson(responseText);
       if (!jsonText) {
-          this.logger.error(`JSON 파싱 실패 (generateDiary). 원시 응답: ${responseText?.substring(0, 500)}...`);
-          throw new Error('LLM 응답에서 유효한 JSON을 찾을 수 없습니다.');
+        this.logger.error(`JSON 파싱 실패 (generateDiary). 원시 응답: ${responseText?.substring(0, 500)}...`);
+        throw new Error('LLM 응답에서 유효한 JSON을 찾을 수 없습니다.');
       }
       const parsed = JSON.parse(jsonText);
       return {
@@ -310,24 +341,30 @@ export class LLMService {
         date: new Date(),
         emotionData: parsed.emotionData || [],
       };
-    } catch (error: any) {
-      this.logger.error(`일기 생성 실패: ${error?.message || error}`);
+    } catch (error: unknown) {
+      const errorMessage = error instanceof Error ? error.message : String(error);
+      this.logger.error(`일기 생성 실패: ${errorMessage}`);
       if (responseText !== undefined) {
         this.logger.error(`JSON 파싱 실패 원시 응답: ${responseText.substring(0, 500)}...`);
       }
       throw error;
     }
   }
+
   async analyzeEmotions(
     emotions: { type: string; score: number }[],
-    callerInfo: string = 'Unknown', // 💡 호출자 정보 파라미터 추가
-  ): Promise<any> {
+    callerInfo: string = 'Unknown',
+  ): Promise<EmotionAnalysisResult> {
     // ... (이하 동일, 내용 생략) ...
     let responseText: string | undefined;
     try {
       if (!emotions || emotions.length === 0) {
         this.logger.warn('감정 데이터가 없어 LLM 감정 분석을 건너킵니다.');
-        return {}; 
+        return {
+          analysis: '',
+          dominantEmotion: '',
+          potentialCause: '',
+        }; 
       }
       const prompt = DiaryPrompts.getEmotionAnalysisPrompt(emotions);
       const dominantEmotion = emotions.sort((a, b) => b.score - a.score)[0].type;
@@ -336,18 +373,20 @@ export class LLMService {
         responseText = await this.callGemini(prompt, {
           model: process.env.LLM_EMOTION_MODEL || process.env.LLM_FLASH_MODEL || 'gemini-2.5-flash-lite',
         }, systemInstruction, callerInfo); // 💡 호출자 정보 전달
-      } catch (llmError: any) {
-        this.logger.error(`LLM 호출 실패 (analyzeEmotions): ${llmError?.message || llmError}`);
+      } catch (llmError: unknown) {
+        const errorMessage = llmError instanceof Error ? llmError.message : String(llmError);
+        this.logger.error(`LLM 호출 실패 (analyzeEmotions): ${errorMessage}`);
         throw llmError;
       }
       const jsonText = this.extractJson(responseText);
       if (!jsonText) {
-          this.logger.error(`JSON 파싱 실패 (analyzeEmotions). 원시 응답: ${responseText?.substring(0, 500)}...`);
-          throw new Error('LLM 응답에서 유효한 JSON을 찾을 수 없습니다.');
+        this.logger.error(`JSON 파싱 실패 (analyzeEmotions). 원시 응답: ${responseText?.substring(0, 500)}...`);
+        throw new Error('LLM 응답에서 유효한 JSON을 찾을 수 없습니다.');
       }
       return JSON.parse(jsonText);
-    } catch (error: any) {
-      this.logger.error(`감정 분석 실패: ${error?.message || error}`);
+    } catch (error: unknown) {
+      const errorMessage = error instanceof Error ? error.message : String(error);
+      this.logger.error(`감정 분석 실패: ${errorMessage}`);
       if (responseText !== undefined) {
         this.logger.error(`JSON 파싱 실패 원시 응답: ${responseText.substring(0, 500)}...`);
       }
@@ -360,18 +399,19 @@ export class LLMService {
     if (!text) return null;
     const jsonBlockMatch = text.match(/```json\n?([\s\S]*?)\n?```/);
     if (jsonBlockMatch && jsonBlockMatch[1]) {
-        return jsonBlockMatch[1].trim();
+      return jsonBlockMatch[1].trim();
     }
     const jsonObjectMatch = text.match(/\{[\s\S]*\}/);
     if (jsonObjectMatch && jsonObjectMatch[0]) {
-        return jsonObjectMatch[0].trim();
+      return jsonObjectMatch[0].trim();
     }
     return null;
   }
+
   async executeCustomPrompt(
     template: string,
-    variables: Record<string, any>,
-    config?: Partial<LLMConfig>
+    variables: CustomPromptVariables,
+    config?: Partial<LLMConfig>,
   ): Promise<string> {
     // ... (이하 동일, 내용 생략) ...
     const prompt = DiaryPrompts.getCustomPrompt(template, variables);
@@ -410,7 +450,7 @@ export class LLMService {
     const modelName = process.env.LLM_REALTIME_DIARY_MODEL || process.env.LLM_FLASH_MODEL || 'gemini-2.5-flash-lite';
     const model = this.genAI.getGenerativeModel({ 
       model: modelName, 
-      systemInstruction 
+      systemInstruction, 
     });
 
     this.logger.debug(`🤖 실시간 일기 스트림 생성 시작: ${sessionId} (모델: ${modelName})`);
@@ -430,7 +470,7 @@ export class LLMService {
       
       this.videoGateway.server.to(sessionId).emit('diary-stream-start');
       
-      for await (const chunk of resultStream.stream) {
+      for await (const chunk of resultStream) {
         const chunkText = chunk.text();
         this.videoGateway.server.to(sessionId).emit('diary-stream-chunk', chunkText);
       }
@@ -438,8 +478,9 @@ export class LLMService {
       this.videoGateway.server.to(sessionId).emit('diary-stream-end');
       // 이전 [LATENCY] 로그는 _callGeminiStream 내부로 이동
       this.logger.debug(`[LLMService] (Realtime Stream) 1차 호출 완료 (Session: ${sessionId})`);
-    } catch (error) {
-      this.logger.error(`❌ 일기 텍스트 스트리밍 실패: ${error}`);
+    } catch (error: unknown) {
+      const errorMessage = error instanceof Error ? error.message : String(error);
+      this.logger.error(`❌ 일기 텍스트 스트리밍 실패: ${errorMessage}`);
       this.videoGateway.server.to(sessionId).emit('diary-stream-error', { error: '일기 텍스트 생성 실패' });
       return;
     }
@@ -463,7 +504,7 @@ export class LLMService {
 
       const jsonText = this.extractJson(responseText);
       if (!jsonText) {
-          throw new Error('LLM 응답에서 유효한 JSON을 찾을 수 없습니다 (Advice).');
+        throw new Error('LLM 응답에서 유효한 JSON을 찾을 수 없습니다 (Advice).');
       }
       
       const parsed = JSON.parse(jsonText);
@@ -473,10 +514,11 @@ export class LLMService {
       };
 
       this.videoGateway.server.to(sessionId).emit('diary-analysis', analysisResult);
-      this.logger.debug(`[LATENCY] (4) (diary-analysis) 조언/감정 데이터 전송 완료.`);
+      this.logger.debug('[LATENCY] (4) (diary-analysis) 조언/감정 데이터 전송 완료.');
 
-    } catch (error) {
-       this.logger.error(`❌ 조언/감정 데이터 생성 실패: ${error}`);
+    } catch (error: unknown) {
+      const errorMessage = error instanceof Error ? error.message : String(error);
+      this.logger.error(`❌ 조언/감정 데이터 생성 실패: ${errorMessage}`);
     }
   }
 
@@ -515,19 +557,19 @@ export class LLMService {
         }, systemInstruction, 'generateFinalDiary'); // 💡 호출자 정보 전달
         this.logger.debug(`[LLMService] (Final Diary) LLM 호출 완료 (Session: ${sessionId})`);
         this.logger.debug(`[LLMService] LLM Raw Response Text: ${responseText?.substring(0, 1000)}`);
-      } catch (llmError: any) {
-        this.logger.error(`LLM 호출 실패 (generateFinalDiary): ${llmError?.message || llmError}`);
+      } catch (llmError: unknown) {
+        const errorMessage = llmError instanceof Error ? llmError.message : String(llmError);
+        this.logger.error(`LLM 호출 실패 (generateFinalDiary): ${errorMessage}`);
         this.clearConversation(sessionId);
-        // 💡 [수정] string이 아닌 Date 객체 반환
         return { todayDiary: '', date: today, advice: '', emotionData: [] };
       }
       
       const jsonText = this.extractJson(responseText);
       if (!jsonText) {
-          this.logger.error(`JSON 파싱 실패 (generateFinalDiary). 원시 응답: ${responseText?.substring(0, 500)}...`);
-          this.clearConversation(sessionId);
-          // 💡 [수정] string이 아닌 Date 객체 반환
-          return { todayDiary: '', date: today, advice: '', emotionData: [] };
+        this.logger.error(`JSON 파싱 실패 (generateFinalDiary). 원시 응답: ${responseText?.substring(0, 500)}...`);
+        this.clearConversation(sessionId);
+        // 💡 [수정] string이 아닌 Date 객체 반환
+        return { todayDiary: '', date: today, advice: '', emotionData: [] };
       }
       this.logger.debug(`[LLMService] Extracted JSON Text: ${jsonText?.substring(0, 1000)}`);
       
@@ -535,11 +577,11 @@ export class LLMService {
       try {
         parsed = JSON.parse(jsonText);
         this.logger.debug(`[LLMService] Parsed LLM Response Object: ${JSON.stringify(parsed)}`);
-      } catch (parseError) {
-        this.logger.error(`JSON 파싱 중 에러 발생 (generateFinalDiary): ${parseError}`);
+      } catch (parseError: unknown) {
+        const parseErrorMessage = parseError instanceof Error ? parseError.message : String(parseError);
+        this.logger.error(`JSON 파싱 중 에러 발생 (generateFinalDiary): ${parseErrorMessage}`);
         this.logger.error(`파싱 시도 텍스트: ${jsonText.substring(0, 500)}...`);
         this.clearConversation(sessionId);
-        // 💡 [수정] string이 아닌 Date 객체 반환
         return { todayDiary: '', date: today, advice: '', emotionData: [] }; 
       }
       
@@ -557,23 +599,25 @@ export class LLMService {
       if (this.videoGateway && this.videoGateway.server) {
         try {
           this.videoGateway.server.to(sessionId).emit('final-diary', result);
-        } catch (gatewayError: any) {
-          this.logger.warn(`최종 일기 emit 실패: VideoGateway 서버에 접근 중 오류 발생 (${gatewayError?.message || gatewayError})`);
+        } catch (gatewayError: unknown) {
+          const gatewayErrorMessage = gatewayError instanceof Error ? gatewayError.message : String(gatewayError);
+          this.logger.warn(`최종 일기 emit 실패: VideoGateway 서버에 접근 중 오류 발생 (${gatewayErrorMessage})`);
         }
       } else {
         this.logger.warn('VideoGateway 서버 인스턴스 없어 emit 실패 (generateFinalDiary)');
       }
       return result;
-    } catch (error: any) {
-      this.logger.error(`최종 일기 생성 중 예측 불가 에러: ${error?.message || error}`);
-      if (error.stack) {
+    } catch (error: unknown) {
+      const errorMessage = error instanceof Error ? error.message : String(error);
+      this.logger.error(`최종 일기 생성 중 예측 불가 에러: ${errorMessage}`);
+      if (error instanceof Error && error.stack) {
         this.logger.error(`Stack: ${error.stack}`);
       }
       this.clearConversation(sessionId);
-      // 💡 [수정] string이 아닌 Date 객체 반환
       return { todayDiary: '', date: new Date(), advice: '', emotionData: [] };
     }
   }
+
   private summarizeEmotions(allEmotions: { type: string; score: number }[]): { type: string; score: number }[] {
     // ... (이하 동일, 내용 생략) ...
     const emotionMap = new Map<string, number[]>();
@@ -589,6 +633,7 @@ export class LLMService {
     }));
     return summarized.sort((a, b) => b.score - a.score);
   }
+
   // 💡 Session ID를 로깅하기 위해 추가
   private currentSessionId: string | undefined;
 

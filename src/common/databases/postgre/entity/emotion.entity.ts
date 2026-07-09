@@ -1,19 +1,20 @@
-import { BaseEntity, Column, Entity, PrimaryGeneratedColumn } from "typeorm";
+import { BaseEntity, Column, Entity, PrimaryGeneratedColumn } from 'typeorm';
+import { EmotionType as DiaryEmotionType } from './diary.entity';
 
-export enum EmotionType {
-    HAPPY = 'happy',
-    SAD = 'sad',
-    ANGRY = 'angry',
-    EXCITED = 'excited',
-}
+// Re-export EmotionType from diary.entity for consistency
+export { EmotionType } from './diary.entity';
+
 @Entity()
 export class Emotion extends BaseEntity {
-    @PrimaryGeneratedColumn()
+  @PrimaryGeneratedColumn()
     id: number;
 
-    @Column()
-    emotionType: EmotionType;
+  @Column({
+    type: 'enum',
+    enum: DiaryEmotionType,
+  })
+    emotionType: DiaryEmotionType;
 
-    @Column()
+  @Column()
     imageUrl: string;
 }

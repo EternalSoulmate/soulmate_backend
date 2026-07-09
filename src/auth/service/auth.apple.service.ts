@@ -8,7 +8,7 @@ import { AppleTokenEmailNotFoundException } from '../common/auth.exception';
 
 @Injectable()
 export class AuthAppleService implements ISocialAuthService {
-  constructor(private readonly jwtService: AuthJwtService,) {}
+  constructor(private readonly jwtService: AuthJwtService) {}
 
   async getSocialEmail(code: string): Promise<string> {
     const clientSecret = this.generateAppleClientSecret();

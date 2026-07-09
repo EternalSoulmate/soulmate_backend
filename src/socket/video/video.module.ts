@@ -8,17 +8,21 @@ import { VideoProcessingProcessor } from './video-processing.processor';
 import { LlmModule } from '../llm/llm.module';
 import { DiariesModule } from '../../diaries/diaries.module';
 import { ConfigModule } from '@nestjs/config';
+import { DatabaseModule } from '../../common/databases/database.module';
+import { SecurityModule } from '../../common/security/security.module';
 
 @Module({
   imports: [
     BullModule.registerQueue({
       name: 'video-processing',
     }),
-    forwardRef(() => LlmModule), // LLM 서비스 사용을 위해 추가
-    DiariesModule, // 일기 저장을 위해 추가
+    forwardRef(() => LlmModule),
+    DiariesModule,
     ConfigModule,
+    DatabaseModule,
+    SecurityModule,
   ],
   providers: [VideoGateway, VideoService, VideoHandler, VideoS3Service, VideoProcessingProcessor],
-  exports: [VideoService, VideoHandler, VideoGateway], // VideoGateway를 export합니다.
+  exports: [VideoService, VideoHandler, VideoGateway],
 })
 export class VideoSocketModule {}

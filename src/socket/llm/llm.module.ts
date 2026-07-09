@@ -9,7 +9,7 @@ import { VideoSocketModule } from '../video/video.module';
 @Module({
   imports: [
     ConfigModule,
-    forwardRef(() => VideoSocketModule)
+    forwardRef(() => VideoSocketModule),
   ],
   providers: [LLMService, DiaryPrompts, EventEmitter2],
   exports: [LLMService],

@@ -23,7 +23,7 @@ import {
   SendEmailVerificationCodeResDto,
 } from "./dto/emailAvailable";
 import { AuthGuard } from "../auth/common/auth.guard";
-import { UpdateUserReqDto, UpdateUserResDto } from "./dto/updateUser";
+import { UpdateUserReqDto, UpdateUserResDto, ChangePasswordReqDto, ChangePasswordResDto, RequestPasswordResetReqDto, RequestPasswordResetResDto, ResetPasswordReqDto, ResetPasswordResDto } from "./dto/updateUser";
 import { DeleteUserResDto } from "./dto/deleteUser";
 import { RestoreUserReqDto, RestoreUserResDto } from "./dto/restoreUser";
 import { FileInterceptor } from "@nestjs/platform-express";
@@ -32,22 +32,36 @@ import { FileInterceptor } from "@nestjs/platform-express";
 export class UsersController {
   constructor(private readonly usersService: UsersService) {}
 
+  @UseGuards(AuthGuard)
+  @Get()
   async findOne(@GetUser("id") userId: string): Promise<User> {
     return this.usersService.findUserById(userId);
   }
 
   @Get("email")
   async sendEmailVerificationCode(
-    @Query("email") email: string
+    @Query("email") email: string,
   ): Promise<SendEmailVerificationCodeResDto> {
     return this.usersService.sendEmailVerificationCode(email);
   }
 
   @Post("local")
-  @UseInterceptors(FileInterceptor("profileImage"))
+  @UseInterceptors(
+    FileInterceptor("profileImage", {
+      limits: {
+        fileSize: 5 * 1024 * 1024, // 5MB
+      },
+      fileFilter: (req, file, callback) => {
+        if (!file.mimetype.match(/image\/(jpeg|png|jpg|gif|webp)/)) {
+          return callback(new Error('Only image files are allowed'), false);
+        }
+        callback(null, true);
+      },
+    }),
+  )
   async createLocalUser(
     @Body() user: CreateLocalUserReqDto,
-    @UploadedFile() profileImage: Express.Multer.File
+    @UploadedFile() profileImage: Express.Multer.File,
   ): Promise<CreateUserResDto> {
     return this.usersService.createUser(user, profileImage, {
       password: user.password,
@@ -55,9 +69,22 @@ export class UsersController {
   }
 
   @Post("social")
+  @UseInterceptors(
+    FileInterceptor("profileImage", {
+      limits: {
+        fileSize: 5 * 1024 * 1024, // 5MB
+      },
+      fileFilter: (req, file, callback) => {
+        if (!file.mimetype.match(/image\/(jpeg|png|jpg|gif|webp)/)) {
+          return callback(new Error('Only image files are allowed'), false);
+        }
+        callback(null, true);
+      },
+    }),
+  )
   async createSocialUser(
     @Body() user: CreateSocialUserReqDto,
-    @UploadedFile() profileImage: Express.Multer.File
+    @UploadedFile() profileImage: Express.Multer.File,
   ): Promise<CreateUserResDto> {
     return this.usersService.createUser(user, profileImage, null, {
       provider: user.provider,
@@ -68,11 +95,11 @@ export class UsersController {
   @Post("email")
   async verifyEmailVerificationCode(
     @Query("email") email: string,
-    @Query("verificationCode") verificationCode: string
+    @Query("verificationCode") verificationCode: string,
   ): Promise<EmailVerificationResDto> {
     return this.usersService.verifyEmailVerificationCode(
       email,
-      verificationCode
+      verificationCode,
     );
   }
 
@@ -80,22 +107,54 @@ export class UsersController {
   @Patch()
   async updateUser(
     @GetUser("id") userId: string,
-    @Body() updateUser: UpdateUserReqDto
+    @Body() updateUser: UpdateUserReqDto,
   ): Promise<UpdateUserResDto> {
     return this.usersService.updateUser(userId, updateUser);
   }
 
+  @UseGuards(AuthGuard)
+  @Post("change-password")
+  async changePassword(
+    @GetUser("id") userId: string,
+    @Body() changePasswordDto: ChangePasswordReqDto,
+  ): Promise<ChangePasswordResDto> {
+    return this.usersService.changePassword(
+      userId,
+      changePasswordDto.currentPassword,
+      changePasswordDto.newPassword,
+    );
+  }
+
+  @Post("request-password-reset")
+  async requestPasswordReset(
+    @Body() requestResetDto: RequestPasswordResetReqDto,
+  ): Promise<RequestPasswordResetResDto> {
+    return this.usersService.requestPasswordReset(requestResetDto.email);
+  }
+
+  @Post("reset-password")
+  async resetPassword(
+    @Body() resetPasswordDto: ResetPasswordReqDto,
+  ): Promise<ResetPasswordResDto> {
+    return this.usersService.resetPassword(
+      resetPasswordDto.token,
+      resetPasswordDto.newPassword,
+    );
+  }
+
   @Patch("restore")
   async restoreUser(
-    @Body() restoreUser: RestoreUserReqDto
+    @Body() restoreUser: RestoreUserReqDto,
   ): Promise<RestoreUserResDto> {
+    // 추가 보안: 이메일 인증 코드 검증 필요
+    // 실제 운영에서는 추가 인증 레벨이 필요함
     return this.usersService.restoreUser(restoreUser);
   }
 
   @UseGuards(AuthGuard)
   @Delete()
   async softDeleteUser(
-    @GetUser("id") userId: string
+    @GetUser("id") userId: string,
   ): Promise<DeleteUserResDto> {
     return this.usersService.softDeleteUser(userId);
   }

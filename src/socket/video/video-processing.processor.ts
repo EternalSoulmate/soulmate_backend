@@ -7,6 +7,20 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { VideoS3Service } from '../../common/databases/s3/video-s3.service';
 import { VideoService } from './video.service';
+import { VideoFrameData } from './type/video.types';
+
+interface VideoMergeJobData {
+  sessionId: string;
+  frames: VideoFrameData[];
+  segmentNumber: number;
+  startTimestamp: number;
+  endTimestamp: number;
+}
+
+interface VideoMergeResult {
+  success: boolean;
+  videoUrl?: string;
+}
 
 const execAsync = promisify(exec);
 
@@ -20,15 +34,17 @@ export class VideoProcessingProcessor {
   ) {}
 
   @Process('merge-video')
-  async handleVideoMerge(job: Job) {
+  async handleVideoMerge(job: Job<VideoMergeJobData>) {
     const { sessionId, frames, segmentNumber, startTimestamp, endTimestamp } = job.data;
     
     if (frames.length === 0) {
       throw new Error('병합할 프레임이 없습니다');
     }
 
-    const tempDir = `/tmp/video-frames-${Date.now()}`;
-    const outputPath = `/tmp/output-${Date.now()}.mp4`;
+    // 고유한 임시 파일 경로 생성 (UUID 사용)
+    const uniqueId = `${Date.now()}-${Math.random().toString(36).substring(2, 15)}`;
+    const tempDir = `/tmp/video-frames-${uniqueId}-${sessionId}`;
+    const outputPath = `/tmp/output-${uniqueId}-${sessionId}.mp4`;
 
     try {
       // 기존 임시 디렉토리 및 파일 정리 (시작 시)
@@ -45,10 +61,12 @@ export class VideoProcessingProcessor {
 
       for (let i = 0; i < frames.length; i++) {
         const framePath = path.join(tempDir, `frame_${i.toString().padStart(4, '0')}.jpg`);
-        const frameBuffer = Buffer.from(frames[i].frameBuffer, 'base64');
+        const frameBuffer = frames[i].frameBuffer;
         fs.writeFileSync(framePath, frameBuffer);
       }
 
+      this.logger.debug(`[VideoProcessingProcessor] Starting FFmpeg for session ${sessionId}, segment ${segmentNumber}`);
+      
       const ffmpegCommand = [
         'ffmpeg',
         '-y', // 덮어쓰기
@@ -60,12 +78,17 @@ export class VideoProcessingProcessor {
         '-b:v 1500k', // 비디오 비트레이트
         '-crf 23', // 품질
         '-preset superfast', // 인코딩 속도 프리셋
-        outputPath // 출력 파일
+        '-threads 4', // 멀티스레딩
+        outputPath, // 출력 파일
       ].join(' ');
-      const { stdout, stderr } = await execAsync(ffmpegCommand);
+      
+      const { stdout, stderr } = await execAsync(ffmpegCommand, {
+        timeout: 60000, // 60초 타임아웃
+        maxBuffer: 1024 * 1024 * 10, // 10MB 버퍼
+      });
       
       if (stderr) {
-        this.logger.error(`FFmpeg stderr: ${stderr}`);
+        this.logger.debug(`FFmpeg stderr: ${stderr}`);
       }
 
       if (!fs.existsSync(outputPath)) {
@@ -73,6 +96,7 @@ export class VideoProcessingProcessor {
       }
 
       const videoBuffer = fs.readFileSync(outputPath);
+      this.logger.debug(`[VideoProcessingProcessor] Video segment created: ${videoBuffer.length} bytes`);
 
       const videoUrl = await this.videoS3Service.uploadVideoSegment(
         sessionId,
@@ -80,23 +104,49 @@ export class VideoProcessingProcessor {
         segmentNumber,
         startTimestamp,
         endTimestamp,
-        'mp4'
+        'mp4',
       );
 
-      const aiResponse = await this.videoService.processVideoSegmentWithAI(
-        sessionId,
-        videoUrl,
-        segmentNumber,
-        startTimestamp,
-        endTimestamp
-      );
-      this.logger.debug(`[VideoProcessingProcessor] AI Response: ${JSON.stringify(aiResponse)}`);
-      
-      if (aiResponse && aiResponse.emotions && aiResponse.emotions.length > 0) {
-        this.logger.debug(`[VideoProcessingProcessor] AI Response Emotions: ${JSON.stringify(aiResponse.emotions)}`);
-        await this.videoService.generateRealtimeDiaryFromEmotion(sessionId, aiResponse.emotions);
+      this.logger.debug(`[VideoProcessingProcessor] Video uploaded to S3: ${videoUrl}`);
+
+      let aiResponse;
+      try {
+        aiResponse = await this.videoService.processVideoSegmentWithAI(
+          sessionId,
+          videoUrl,
+          segmentNumber,
+          startTimestamp,
+          endTimestamp,
+        );
+        this.logger.debug(`[VideoProcessingProcessor] AI Response: ${JSON.stringify(aiResponse)}`);
+
+        if (aiResponse && aiResponse.emotions && aiResponse.emotions.length > 0) {
+          this.logger.debug(`[VideoProcessingProcessor] AI Response Emotions: ${JSON.stringify(aiResponse.emotions)}`);
+          await this.videoService.generateRealtimeDiaryFromEmotion(sessionId, aiResponse.emotions);
+        }
+      } catch (aiError) {
+        this.logger.error(`[VideoProcessingProcessor] AI 처리 실패하지만 영상 업로드는 계속 진행: ${aiError}`);
+        // AI 실패 시에도 영상 업로드는 완료된 것으로 처리
       }
       
+      // Cleanup
+      this.cleanupTempFiles(tempDir, outputPath);
+
+      return { success: true, videoUrl };
+
+    } catch (error: unknown) {
+      const errorMessage = error instanceof Error ? error.message : String(error);
+      this.logger.error(`❌ FFmpeg 영상 병합 실패 (Session: ${sessionId}, Segment: ${segmentNumber}): ${errorMessage}`);
+      
+      // Cleanup on error
+      this.cleanupTempFiles(tempDir, outputPath);
+      
+      throw error;
+    }
+  }
+
+  private cleanupTempFiles(tempDir: string, outputPath: string): void {
+    try {
       if (fs.existsSync(tempDir)) {
         fs.rmSync(tempDir, { recursive: true });
       }
@@ -107,28 +157,9 @@ export class VideoProcessingProcessor {
       if (fs.existsSync(webmOutputPath)) {
         fs.unlinkSync(webmOutputPath);
       }
-
-      return { success: true, videoUrl };
-
-    } catch (error) {
-      this.logger.error(`❌ FFmpeg 영상 병합 실패: ${error}`);
-      
-      try {
-        if (fs.existsSync(tempDir)) {
-          fs.rmSync(tempDir, { recursive: true });
-        }
-        if (fs.existsSync(outputPath)) {
-          fs.unlinkSync(outputPath);
-        }
-        const webmOutputPath = outputPath.replace('.mp4', '.webm');
-        if (fs.existsSync(webmOutputPath)) {
-          fs.unlinkSync(webmOutputPath);
-        }
-      } catch (cleanupError) {
-        this.logger.error(`임시 파일 정리 실패: ${cleanupError}`);
-      }
-      
-      throw error;
+    } catch (cleanupError: unknown) {
+      const cleanupErrorMessage = cleanupError instanceof Error ? cleanupError.message : String(cleanupError);
+      this.logger.error(`임시 파일 정리 실패: ${cleanupErrorMessage}`);
     }
   }
 }

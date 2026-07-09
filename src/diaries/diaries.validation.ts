@@ -1,11 +1,11 @@
-import { endOfDay, isAfter, isBefore, isValid, startOfDay } from "date-fns";
-import { getDateDto, GetDiaryByDateRequestDto } from "./dto/getDiaryByDate.dto";
-import { DiariesException } from "./diaries.exception";
+import { endOfDay, isAfter, isBefore, isValid, startOfDay } from 'date-fns';
+import { getDateDto, GetDiaryByDateRequestDto } from './dto/getDiaryByDate.dto';
+import { DiariesException } from './diaries.exception';
 
 export async function stringStartEndDateValidation(
   year: number,
   month: number,
-  date: number
+  date: number,
 ): Promise<getDateDto> {
   const startDate = new Date(year, month, date);
   const endDate = new Date(year, month, date);

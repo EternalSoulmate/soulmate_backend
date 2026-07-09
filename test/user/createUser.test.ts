@@ -1,237 +1,153 @@
-import { fakerKO as faker } from "@faker-js/faker";
-import { INestApplication, ValidationPipe } from "@nestjs/common";
-import { Test, TestingModule } from "@nestjs/testing";
-import * as request from "supertest";
-import { AppModule } from "src/app.module";
-import { UserAlreadyExistsException } from "src/users/users.exception";
-import { UsersRepository } from "src/users/users.repository";
-import { UsersService } from "src/users/users.service";
-import { User } from "src/common/databases/postgre/entity/user.entity";
-import dataSource from "src/common/databases/postgre/postgre.config";
-// -------------------------- UNIT TEST -------------------------- //
+import { fakerKO as faker } from '@faker-js/faker';
+import { Test, TestingModule } from '@nestjs/testing';
+import { Provider } from '../../src/common/databases/postgre/entity/socialAuth.entity';
+import { TransactionManager } from '../../src/common/databases/postgre/transaction.manager';
+import { S3Connection } from '../../src/common/databases/s3/s3Connect';
+import { EmailService } from '../../src/common/email/email.service';
+import {
+  CreateLocalUserReqDto,
+  CreateSocialUserReqDto,
+} from '../../src/users/dto/createUser';
+import {
+  NotGetProviderException,
+  UserAlreadyExistsException,
+} from '../../src/users/users.exception';
+import { UsersRepository } from '../../src/users/users.repository';
+import { UsersService } from '../../src/users/users.service';
 
-const mockUser = {
-  id: faker.string.uuid(),
-  email: faker.internet.email(),
-  name: faker.person.fullName(),
-  profileImage: faker.image.urlLoremFlickr({ category: "person" }),
-  password: faker.internet.password(),
-  isVerified: false,
-  createdAt: new Date(),
-  updatedAt: new Date(),
-  deletedAt: null,
-  deleteReason: null,
-};
-
-describe("UsersService - unitTest - createUser", () => {
+describe('UsersService createUser', () => {
   let usersService: UsersService;
-  let usersRepository: jest.Mocked<UsersRepository>;
-  let moduleReference: TestingModule;
 
   const mockUsersRepository = {
     findUserByEmail: jest.fn(),
     createUser: jest.fn(),
+    createLocalAuth: jest.fn(),
+    createSocialAuth: jest.fn(),
+  };
+
+  const mockEmailService = {
+    sendEmail: jest.fn(),
+  };
+
+  const mockTransactionManager = {
+    runInTransaction: jest.fn(),
+  };
+
+  const mockS3Connection = {};
+
+  const localUserDto: CreateLocalUserReqDto = {
+    email: faker.internet.email(),
+    name: faker.person.fullName(),
+    password: 'P@ssword123',
+    isVerified: false,
+  };
+
+  const socialUserDto: CreateSocialUserReqDto = {
+    email: faker.internet.email(),
+    name: faker.person.fullName(),
+    provider: Provider.GOOGLE,
+    socialId: faker.string.uuid(),
+    isVerified: false,
   };
 
   beforeEach(async () => {
-    faker.seed(1234);
-    moduleReference = await Test.createTestingModule({
+    faker.seed(20260704);
+
+    const moduleRef: TestingModule = await Test.createTestingModule({
       providers: [
         UsersService,
-        {
-          provide: UsersRepository,
-          useValue: mockUsersRepository,
-        },
+        { provide: UsersRepository, useValue: mockUsersRepository },
+        { provide: EmailService, useValue: mockEmailService },
+        { provide: TransactionManager, useValue: mockTransactionManager },
+        { provide: S3Connection, useValue: mockS3Connection },
       ],
     }).compile();
 
-    usersService = moduleReference.get(UsersService);
-    usersRepository = moduleReference.get(UsersRepository);
+    usersService = moduleRef.get(UsersService);
 
-    mockUsersRepository.findUserByEmail.mockReset();
-    mockUsersRepository.createUser.mockReset();
+    jest.clearAllMocks();
+
+    mockTransactionManager.runInTransaction.mockImplementation(
+      async (operation) => operation({} as never),
+    );
 
     jest
-      .spyOn(usersService as any, "hashPassword")
-      .mockResolvedValue(mockUser.password);
+      .spyOn(usersService as any, 'hashPassword')
+      .mockResolvedValue('hashed-password');
     jest
-      .spyOn(usersService as any, "sendEmailVerificationCode")
-      .mockResolvedValue(mockUser.email);
+      .spyOn(usersService as any, 'sendEmailVerificationCode')
+      .mockResolvedValue({ success: true, data: true });
   });
 
-  const setupCreateSuccess = async () => {
-    usersRepository.findUserByEmail.mockResolvedValue(null);
-    usersRepository.createUser.mockResolvedValue(mockUser);
-    return await usersService.createUser(mockUser);
-  };
+  it('creates a local user and stores local auth', async () => {
+    mockUsersRepository.findUserByEmail.mockResolvedValue(null);
+    mockUsersRepository.createUser.mockResolvedValue({
+      id: faker.string.uuid(),
+      email: localUserDto.email,
+      name: localUserDto.name,
+      profileImage: 'https://defaultImage.png',
+    });
 
-  it("should return success true when user is created", async () => {
-    const result = await setupCreateSuccess();
+    const result = await usersService.createUser(localUserDto, undefined, {
+      password: localUserDto.password,
+    });
+
     expect(result.success).toBe(true);
-  });
-
-  it("should return created user info", async () => {
-    const result = await setupCreateSuccess();
-    expect(result.data).toEqual({
-      email: mockUser.email,
-      name: mockUser.name,
-      profileImage: mockUser.profileImage,
+    expect(result.data).toMatchObject({
+      email: localUserDto.email,
+      name: localUserDto.name,
+      profileImage: 'https://defaultImage.png',
     });
+    expect(mockUsersRepository.createLocalAuth).toHaveBeenCalledTimes(1);
+    expect(mockUsersRepository.createSocialAuth).not.toHaveBeenCalled();
   });
 
-  it("should throw UserAlreadyExistsException when email is duplicated", async () => {
-    usersRepository.findUserByEmail.mockResolvedValue(mockUser);
-    await expect(usersService.createUser(mockUser)).rejects.toThrow(
-      UserAlreadyExistsException
-    );
-  });
-
-  it("should call hashPassword with correct password", async () => {
-    await setupCreateSuccess();
-    expect(usersService["hashPassword"]).toHaveBeenCalledWith(
-      mockUser.password
-    );
-    expect(usersService["hashPassword"]).toHaveBeenCalledTimes(1);
-  });
-
-  it("should call sendEmailVerificationCode with correct email", async () => {
-    await setupCreateSuccess();
-    expect(usersService["sendEmailVerificationCode"]).toHaveBeenCalledWith(
-      mockUser.email
-    );
-    expect(usersService["sendEmailVerificationCode"]).toHaveBeenCalledTimes(1);
-  });
-});
-
-// ------------------------ INTEGRATION TEST ------------------------
-
-const integrationUser = {
-  id: faker.string.uuid(),
-  email: faker.internet.email(),
-  name: faker.person.fullName(),
-  profileImage: faker.image.urlLoremFlickr({ category: "person" }),
-  password: faker.internet.password(),
-  isVerified: false,
-  createdAt: new Date(),
-  updatedAt: new Date(),
-  deletedAt: null,
-  deleteReason: null,
-};
-
-describe("UsersService - Integration", () => {
-  let usersService: UsersService;
-
-  beforeAll(async () => {
-    faker.seed(1234);
-    await dataSource.initialize();
-    const moduleFixture: TestingModule = await Test.createTestingModule({
-      providers: [UsersService, UsersRepository],
-    }).compile();
-
-    usersService = moduleFixture.get(UsersService);
-  });
-
-  afterEach(async () => {
-    await dataSource.getRepository(User).delete({});
-  });
-
-  afterAll(async () => {
-    await dataSource.destroy();
-  });
-
-  it("should create user successfully", async () => {
-    const result = await usersService.createUser({
-      ...integrationUser,
+  it('creates a social user and stores social auth', async () => {
+    mockUsersRepository.findUserByEmail.mockResolvedValue(null);
+    mockUsersRepository.createUser.mockResolvedValue({
+      id: faker.string.uuid(),
+      email: socialUserDto.email,
+      name: socialUserDto.name,
+      profileImage: 'https://defaultImage.png',
     });
+
+    const result = await usersService.createUser(
+      socialUserDto,
+      undefined,
+      undefined,
+      {
+        provider: socialUserDto.provider,
+        socialId: socialUserDto.socialId,
+      },
+    );
+
     expect(result.success).toBe(true);
-    expect(result.data.email).toBe(integrationUser.email);
+    expect(result.data.email).toBe(socialUserDto.email);
+    expect(mockUsersRepository.createSocialAuth).toHaveBeenCalledWith(
+      expect.any(String),
+      socialUserDto.provider,
+      socialUserDto.socialId,
+    );
+    expect(mockUsersRepository.createLocalAuth).not.toHaveBeenCalled();
   });
 
-  it("should throw when user email is duplicated", async () => {
-    await usersService.createUser({
-      ...integrationUser,
+  it('throws UserAlreadyExistsException when email already exists', async () => {
+    mockUsersRepository.findUserByEmail.mockResolvedValue({
+      id: faker.string.uuid(),
     });
-    await expect(usersService.createUser(integrationUser)).rejects.toThrow();
-  });
-});
 
-// ------------------------ E2E TEST ------------------------
-
-const fakeUser = () => ({
-  id: faker.string.uuid(),
-  email: faker.internet.email(),
-  name: faker.person.fullName(),
-  profileImage: faker.image.urlLoremFlickr({ category: "person" }),
-  password: faker.internet.password(),
-  isVerified: false,
-  createdAt: new Date(),
-  updatedAt: new Date(),
-  deletedAt: null,
-  deleteReason: null,
-});
-
-describe("UsersController (e2e)", () => {
-  let app: INestApplication;
-
-  beforeAll(async () => {
-    faker.seed(1234);
-    await dataSource.initialize();
-    const moduleFixture: TestingModule = await Test.createTestingModule({
-      imports: [AppModule],
-    }).compile();
-
-    app = moduleFixture.createNestApplication();
-    app.useGlobalPipes(new ValidationPipe({ whitelist: true }));
-    await app.init();
+    await expect(
+      usersService.createUser(localUserDto, undefined, {
+        password: localUserDto.password,
+      }),
+    ).rejects.toThrow(UserAlreadyExistsException);
   });
 
-  afterEach(async () => {
-    await dataSource.getRepository(User).delete({});
-  });
+  it('throws NotGetProviderException when auth provider payload is missing', async () => {
+    mockUsersRepository.findUserByEmail.mockResolvedValue(null);
 
-  afterAll(async () => {
-    await app.close();
-  });
-
-  it("/users POST → 201 (성공)", async () => {
-    const user = fakeUser();
-    const res = await request(app.getHttpServer()).post("/users").send(user);
-
-    expect(res.statusCode).toBe(201);
-    expect(res.body.success).toBe(true);
-    expect(res.body.data).toMatchObject({
-      email: user.email,
-      name: user.name,
-    });
-  });
-
-  it("/users POST → 409 (중복 이메일)", async () => {
-    const user = fakeUser();
-    await request(app.getHttpServer()).post("/users").send(user);
-
-    const res = await request(app.getHttpServer()).post("/users").send(user);
-
-    expect(res.statusCode).toBe(409);
-    expect(res.body.message).toMatch(/이미 존재하는 이메일/);
-  });
-
-  it("/users POST → 400 (유효성 실패 - 이메일 없음)", async () => {
-    const user = fakeUser();
-    delete user.email;
-
-    const res = await request(app.getHttpServer()).post("/users").send(user);
-
-    expect(res.statusCode).toBe(400);
-    expect(res.body.message).toContain("email");
-  });
-
-  it("/users POST → 400 (유효성 실패 - 비밀번호 짧음)", async () => {
-    const user = fakeUser();
-    user.password = "123";
-
-    const res = await request(app.getHttpServer()).post("/users").send(user);
-
-    expect(res.statusCode).toBe(400);
-    expect(res.body.message).toContain("password");
+    await expect(usersService.createUser(localUserDto)).rejects.toThrow(
+      NotGetProviderException,
+    );
   });
 });

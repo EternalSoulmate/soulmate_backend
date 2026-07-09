@@ -7,8 +7,7 @@ import os
 IS_LOCAL_DEBUG = os.getenv('IS_LOCAL_DEBUG', 'False').lower() == 'true'
 
 # --- 1. S3 버킷 설정 ---
-# (주의!) 'buket-soulmate' 오타가 맞는지 확인하세요. 'bucket-soulmate'일 수 있습니다.
-S3_MODEL_BUCKET = os.getenv('S3_MODEL_BUCKET_NAME', 'buket-soulmate')
+S3_MODEL_BUCKET = os.getenv('S3_MODEL_BUCKET_NAME', 'bucket-soulmate')
 
 # --- 2. S3 모델 '파일' 경로 ---
 # 

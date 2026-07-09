@@ -2,7 +2,7 @@ import requests
 import os
 import json
 import boto3
-from typing import Dict, Any
+from typing import Dict, Union
 
 s3_client = boto3.client("s3")
 
@@ -25,7 +25,7 @@ def download_file_from_url(url: str, local_path: str) -> str:
 # ----------------------------------------------------------------------
 # ⭐️ 누락된 함수 1: S3 버킷에서 파일 다운로드 (lambda_function.py에서 필요함)
 # ----------------------------------------------------------------------
-def download_file_from_s3(bucket_name: str, key: str, local_path: str):
+def download_file_from_s3(bucket_name: str, key: str, local_path: str) -> None:
     """S3 버킷에서 파일을 다운로드합니다."""
     # 디렉토리가 없으면 생성 (Lambda /tmp에 필요)
     os.makedirs(os.path.dirname(local_path), exist_ok=True) 
@@ -38,7 +38,7 @@ def download_file_from_s3(bucket_name: str, key: str, local_path: str):
 # ----------------------------------------------------------------------
 # ⭐️ 누락된 함수 2: JSON 결과 S3에 업로드 (lambda_function.py에서 필요함)
 # ----------------------------------------------------------------------
-def upload_json_to_s3(bucket_name: str, key: str, payload: dict) -> str:
+def upload_json_to_s3(bucket_name: str, key: str, payload: Dict[str, Union[str, int, float, list]]) -> str:
     """결과 JSON을 S3에 업로드하고 URL을 반환합니다."""
     print(f"Uploading JSON result to s3://{bucket_name}/{key}")
     

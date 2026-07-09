@@ -1,4 +1,6 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { Injectable, Logger, OnModuleInit, OnModuleDestroy } from '@nestjs/common';
+import * as fs from 'fs';
+import * as path from 'path';
 import { InjectQueue } from '@nestjs/bull';
 import { Queue } from 'bull';
 import { SpeechClient, protos } from '@google-cloud/speech';
@@ -10,6 +12,14 @@ import {
   EmotionScore,
   LambdaFullResponse,
   LambdaEmotionType,
+  WaitingQueueItem,
+  SessionStatistics,
+  SegmentUploadStatus,
+  SessionSegments,
+  SessionEmotionSummary,
+  LambdaRequestBody,
+  LambdaResponseData,
+  VideoQuality,
 } from './type/video.types';
 import {
   StartVideoStreamDto,
@@ -21,13 +31,12 @@ import { VideoS3Service } from '../../common/databases/s3/video-s3.service';
 import axios from 'axios';
 import { LLMService } from '../llm/llm.service';
 import { DiariesService } from '../../diaries/diaries.service';
-// --- ↓↓↓ [수정] EmotionData도 import 합니다. ↓↓↓ ---
 import {
   EmotionType,
   EmotionData,
 } from '../../common/databases/postgre/entity/diary.entity';
-// --- ↑↑↑ [수정] ---
 import { DiaryGenerationResponse } from '../llm/type/llm.types';
+import { CryptoService } from '../../common/security/crypto.service';
 import { ConfigService } from '@nestjs/config';
 import { EventEmitter2 } from '@nestjs/event-emitter';
 
@@ -44,17 +53,63 @@ const emotionStringToEnumMap: { [key: string]: EmotionType } = {
 // --- ↑↑↑ [추가] ---
 
 @Injectable()
-export class VideoService {
+export class VideoService implements OnModuleInit, OnModuleDestroy {
   private readonly logger = new Logger(VideoService.name);
+
   private activeStreams = new Map<string, VideoMetadata>();
+
   private frameBuffer = new Map<string, VideoFrameData[]>();
+
   private videoSegmentIntervals = new Map<string, NodeJS.Timeout>();
+
   private segmentCounters = new Map<string, number>();
-  // private lambdaClient: any; // 사용되지 않음
+
+  // private lambdaClient: unknown; // 사용되지 않음
   private sessionEmotions = new Map<string, AIVideoResponse[]>();
-  private sessionDiaries = new Map<string, any>();
+
+  private sessionDiaries = new Map<string, DiaryGenerationResponse>();
+
   private speechClient: SpeechClient;
+
   private AI_API_GATEWAY_URL: string;
+
+  private sessionTimeouts = new Map<string, NodeJS.Timeout>();
+
+  private sessionRequestCounts = new Map<string, number>();
+
+  private readonly SESSION_TIMEOUT_MS = 30 * 60 * 1000; // 30 minutes
+
+  private readonly MAX_RETRY_ATTEMPTS = 5; // 3 -> 5 증가
+
+  private readonly RETRY_DELAY_MS = 1000;
+
+  private readonly MAX_CONCURRENT_SESSIONS = Number(process.env.MAX_CONCURRENT_SESSIONS) || 50;
+
+  private readonly MAX_REQUESTS_PER_SECOND = Number(process.env.MAX_REQUESTS_PER_SECOND) || 500;
+
+  private readonly sessionRequestResetInterval = new Map<string, NodeJS.Timeout>();
+
+  private sessionMemoryUsage = new Map<string, number>();
+
+  private readonly MAX_SESSION_MEMORY_MB = Number(process.env.MAX_SESSION_MEMORY_MB) || 100;
+
+  private waitingQueue: WaitingQueueItem[] = [];
+
+  private readonly MAX_QUEUE_SIZE = Number(process.env.MAX_QUEUE_SIZE) || 20;
+
+  private queueProcessing = false;
+
+  private readonly USE_DISK_BUFFER = process.env.USE_DISK_BUFFER === 'true';
+
+  private readonly DISK_BUFFER_DIR = process.env.DISK_BUFFER_DIR || '/tmp/video-buffers';
+
+  // Adaptive segment size tracking
+  private sessionNetworkLatency = new Map<string, number[]>(); // Track recent latencies
+  private sessionSegmentIntervals = new Map<string, NodeJS.Timeout>();
+  private readonly MIN_SEGMENT_INTERVAL_MS = Number(process.env.MIN_SEGMENT_INTERVAL_MS) || 1000; // 1 second
+  private readonly MAX_SEGMENT_INTERVAL_MS = Number(process.env.MAX_SEGMENT_INTERVAL_MS) || 10000; // 10 seconds
+  private readonly DEFAULT_SEGMENT_INTERVAL_MS = Number(process.env.VIDEO_SEGMENT_UPLOAD_INTERVAL_MS) || 5000;
+  private readonly LATENCY_SAMPLE_SIZE = 10; // Number of samples to consider
 
   constructor(
     private readonly videoS3Service: VideoS3Service,
@@ -63,7 +118,13 @@ export class VideoService {
     @InjectQueue('video-processing') private readonly videoQueue: Queue,
     private readonly configService: ConfigService,
     private readonly eventEmitter: EventEmitter2,
+    private readonly cryptoService: CryptoService,
   ) {
+    // 디스크 버퍼 디렉토리 초기화
+    if (this.USE_DISK_BUFFER) {
+      this.initializeDiskBuffer();
+    }
+
     this.AI_API_GATEWAY_URL =
       this.configService.get<string>('AI_API_GATEWAY_URL') ||
       'https://i8o8udksg2.execute-api.ap-northeast-2.amazonaws.com/soulmate/soulmate-processor'; // 💡 기본 URL 추가
@@ -83,12 +144,81 @@ export class VideoService {
         );
       }
     }
+
+    // 메모리 모니터링 시작 (5분마다)
+    setInterval(() => {
+      this.logMemoryUsage();
+    }, 5 * 60 * 1000);
+
+    // 주기적 임시 파일 정리 (10분마다)
+    setInterval(() => {
+      this.cleanupOldTempFiles();
+    }, 10 * 60 * 1000);
+  }
+
+  async onModuleInit(): Promise<void> {
+    this.logger.log('VideoService initialized');
+  }
+
+  async onModuleDestroy(): Promise<void> {
+    this.logger.log('VideoService shutting down');
+    await this.cleanupAllSessions();
+  }
+
+  private initializeDiskBuffer(): void {
+    const fs = require('fs');
+    const path = require('path');
+    
+    try {
+      if (!fs.existsSync(this.DISK_BUFFER_DIR)) {
+        fs.mkdirSync(this.DISK_BUFFER_DIR, { recursive: true });
+        this.logger.log(`Disk buffer directory created: ${this.DISK_BUFFER_DIR}`);
+      }
+    } catch (error) {
+      this.logger.error(`Failed to initialize disk buffer: ${error}`);
+    }
   }
 
   async startVideoStream(
     startStreamDto: StartVideoStreamDto,
   ): Promise<VideoMetadata> {
-    const { sessionId, userId, quality } = startStreamDto; // enableAudio 제거
+    const { sessionId, userId, quality } = startStreamDto;
+
+    // Validate input parameters
+    if (!sessionId || !userId || !quality) {
+      throw new Error('필수 파라미터가 누락되었습니다: sessionId, userId, quality');
+    }
+
+    // Validate sessionId format to prevent injection
+    if (!/^[a-zA-Z0-9-_]+$/.test(sessionId)) {
+      throw new Error('유효하지 않은 세션 ID 형식입니다.');
+    }
+
+    // 세션 ID 중복 체크
+    if (this.activeStreams.has(sessionId) || this.waitingQueue.some(item => item.sessionId === sessionId)) {
+      throw new Error(`이미 사용 중인 세션 ID입니다. 새로운 세션을 시작해주세요.`);
+    }
+
+    // 동시 세션 제한 체크 및 대기열 처리
+    if (this.activeStreams.size >= this.MAX_CONCURRENT_SESSIONS) {
+      if (this.waitingQueue.length >= this.MAX_QUEUE_SIZE) {
+        throw new Error(`현재 서버 사용량이 많습니다. 대기열이 가득 찼습니다. 잠시 후 다시 시도해주세요. (최대 대기: ${this.MAX_QUEUE_SIZE})`);
+      }
+
+      this.waitingQueue.push({
+        sessionId,
+        userId,
+        quality,
+        timestamp: Date.now(),
+      });
+
+      this.logger.log(`Session ${sessionId} added to waiting queue (Queue size: ${this.waitingQueue.length}/${this.MAX_QUEUE_SIZE})`);
+
+      // 대기열 처리 시작
+      this.processWaitingQueue();
+
+      throw new Error(`현재 서버 사용량이 많습니다. 대기열에 등록되었습니다. 잠시 후 자동으로 시작됩니다. (대기 순위: ${this.waitingQueue.length})`);
+    }
 
     const metadata: VideoMetadata = {
       sessionId,
@@ -101,17 +231,165 @@ export class VideoService {
     this.activeStreams.set(sessionId, metadata);
     this.frameBuffer.set(sessionId, []);
     this.segmentCounters.set(sessionId, 0);
+    this.sessionRequestCounts.set(sessionId, 0);
+    this.sessionMemoryUsage.set(sessionId, 0);
+    this.sessionNetworkLatency.set(sessionId, []);
 
-    this.startVideoSegmentUpload(
-      sessionId,
-      Number(process.env.VIDEO_SEGMENT_UPLOAD_INTERVAL_MS) || 5000, // 💡 10초는 너무 길어서 5초로 수정
-    );
+    this.startAdaptiveVideoSegmentUpload(sessionId);
+
+    this.startSessionTimeout(sessionId);
+    this.startSessionRateLimit(sessionId);
+
+    this.logger.log(`Session started: ${sessionId} (Active sessions: ${this.activeStreams.size}/${this.MAX_CONCURRENT_SESSIONS})`);
 
     return metadata;
   }
 
+  private async processWaitingQueue(): Promise<void> {
+    if (this.waitingQueue.length === 0 || this.queueProcessing) return;
+
+    this.queueProcessing = true;
+
+    try {
+      const availableSlots = this.MAX_CONCURRENT_SESSIONS - this.activeStreams.size;
+      if (availableSlots <= 0) return;
+
+      const sessionsToStart = this.waitingQueue.splice(0, Math.min(availableSlots, this.waitingQueue.length));
+
+      for (const queuedSession of sessionsToStart) {
+        try {
+          this.logger.log(`Processing queued session: ${queuedSession.sessionId}`);
+          // Remove from queue before starting to prevent duplicate processing
+          await this.startVideoStream({
+            sessionId: queuedSession.sessionId,
+            userId: queuedSession.userId,
+            quality: queuedSession.quality,
+          });
+        } catch (error) {
+          this.logger.error(`Failed to start queued session ${queuedSession.sessionId}: ${error}`);
+          // Remove failed session from queue to prevent infinite retry
+          const failedIndex = this.waitingQueue.findIndex(item => item.sessionId === queuedSession.sessionId);
+          if (failedIndex !== -1) {
+            this.waitingQueue.splice(failedIndex, 1);
+          }
+        }
+      }
+    } finally {
+      this.queueProcessing = false;
+    }
+  }
+
+  async cleanupAllSessions(): Promise<void> {
+    this.logger.log('Starting cleanup of all active sessions');
+
+    const sessionIds = Array.from(this.activeStreams.keys());
+
+    for (const sessionId of sessionIds) {
+      try {
+        await this.forceCleanupSession(sessionId);
+        this.logger.log(`Session ${sessionId} cleaned up`);
+      } catch (error) {
+        this.logger.error(`Failed to cleanup session ${sessionId}: ${error}`);
+      }
+    }
+
+    this.logger.log(`All sessions cleanup completed. Cleaned ${sessionIds.length} sessions`);
+  }
+
+  private startSessionRateLimit(sessionId: string): void {
+    this.sessionRequestCounts.set(sessionId, 0);
+    
+    const resetInterval = setInterval(() => {
+      this.sessionRequestCounts.set(sessionId, 0);
+    }, 1000); // 1초마다 리셋
+
+    this.sessionRequestResetInterval.set(sessionId, resetInterval);
+  }
+
+  private checkSessionRateLimit(sessionId: string): boolean {
+    const currentCount = this.sessionRequestCounts.get(sessionId) || 0;
+    if (currentCount >= this.MAX_REQUESTS_PER_SECOND) {
+      this.logger.warn(`Rate limit exceeded for session ${sessionId}`);
+      return false;
+    }
+    this.sessionRequestCounts.set(sessionId, currentCount + 1);
+    return true;
+  }
+
+  private startSessionTimeout(sessionId: string): void {
+    const timeout = setTimeout(() => {
+      this.logger.warn(`Session timeout reached for ${sessionId}, forcing cleanup`);
+      this.forceCleanupSession(sessionId);
+    }, this.SESSION_TIMEOUT_MS);
+
+    this.sessionTimeouts.set(sessionId, timeout);
+
+    // 25분 후 타임아웃 경고 전송 (30분 타임아웃 5분 전)
+    const warningTimeout = setTimeout(() => {
+      this.logger.warn(`Session timeout warning for ${sessionId} - 5 minutes remaining`);
+    }, this.SESSION_TIMEOUT_MS - 5 * 60 * 1000);
+
+    this.sessionTimeouts.set(`${sessionId}-warning`, warningTimeout);
+  }
+
+  private resetSessionTimeout(sessionId: string): void {
+    const existingTimeout = this.sessionTimeouts.get(sessionId);
+    if (existingTimeout) {
+      clearTimeout(existingTimeout);
+    }
+    this.startSessionTimeout(sessionId);
+  }
+
+  private async forceCleanupSession(sessionId: string): Promise<void> {
+    this.logger.warn(`Force cleanup initiated for session ${sessionId}`);
+    
+    try {
+      const oldSegmentInterval = this.videoSegmentIntervals.get(sessionId);
+      if (oldSegmentInterval) {
+        clearInterval(oldSegmentInterval);
+        this.videoSegmentIntervals.delete(sessionId);
+      }
+
+      const timeout = this.sessionTimeouts.get(sessionId);
+      if (timeout) {
+        clearTimeout(timeout);
+        this.sessionTimeouts.delete(sessionId);
+      }
+
+      const rateLimitReset = this.sessionRequestResetInterval.get(sessionId);
+      if (rateLimitReset) {
+        clearInterval(rateLimitReset);
+        this.sessionRequestResetInterval.delete(sessionId);
+      }
+
+      const adaptiveSegmentInterval = this.sessionSegmentIntervals.get(sessionId);
+      if (adaptiveSegmentInterval) {
+        clearInterval(adaptiveSegmentInterval);
+        this.sessionSegmentIntervals.delete(sessionId);
+      }
+
+      this.activeStreams.delete(sessionId);
+      this.frameBuffer.delete(sessionId);
+      this.segmentCounters.delete(sessionId);
+      this.sessionRequestCounts.delete(sessionId);
+      this.sessionMemoryUsage.delete(sessionId);
+      this.sessionNetworkLatency.delete(sessionId);
+      this.clearSessionEmotions(sessionId);
+      this.sessionDiaries.delete(sessionId);
+      this.llmService.clearConversation(sessionId);
+
+      await this.videoS3Service.cleanupSessionFrames(sessionId);
+
+      this.logger.log(`Force cleanup completed for session ${sessionId}`);
+
+      // 강제 정리 후 대기열 처리
+      this.processWaitingQueue();
+    } catch (error) {
+      this.logger.error(`Error during force cleanup for session ${sessionId}: ${error}`);
+    }
+  }
+
   private startVideoSegmentUpload(sessionId: string, intervalMs: number): void {
-    // ... (이하 동일, 내용 생략) ...
     const segmentInterval = setInterval(async () => {
       await this.createAndUploadVideoSegment(sessionId);
     }, intervalMs);
@@ -119,8 +397,60 @@ export class VideoService {
     this.videoSegmentIntervals.set(sessionId, segmentInterval);
   }
 
+  private startAdaptiveVideoSegmentUpload(sessionId: string): void {
+    const initialInterval = this.DEFAULT_SEGMENT_INTERVAL_MS;
+    this.startVideoSegmentUpload(sessionId, initialInterval);
+    this.sessionSegmentIntervals.set(sessionId, this.videoSegmentIntervals.get(sessionId));
+  }
+
+  private adjustSegmentInterval(sessionId: string, latency: number): void {
+    const latencies = this.sessionNetworkLatency.get(sessionId) || [];
+    latencies.push(latency);
+    
+    // Keep only recent samples
+    if (latencies.length > this.LATENCY_SAMPLE_SIZE) {
+      latencies.shift();
+    }
+    this.sessionNetworkLatency.set(sessionId, latencies);
+
+    // Calculate average latency
+    const avgLatency = latencies.reduce((sum, lat) => sum + lat, 0) / latencies.length;
+
+    // Adjust interval based on latency
+    let newInterval: number;
+    if (avgLatency < 500) {
+      // Good network: use minimum interval
+      newInterval = this.MIN_SEGMENT_INTERVAL_MS;
+    } else if (avgLatency < 2000) {
+      // Moderate network: use default interval
+      newInterval = this.DEFAULT_SEGMENT_INTERVAL_MS;
+    } else if (avgLatency < 5000) {
+      // Slow network: increase interval
+      newInterval = Math.min(this.DEFAULT_SEGMENT_INTERVAL_MS * 1.5, this.MAX_SEGMENT_INTERVAL_MS);
+    } else {
+      // Very slow network: use maximum interval
+      newInterval = this.MAX_SEGMENT_INTERVAL_MS;
+    }
+
+    // Get current interval
+    const currentInterval = this.sessionSegmentIntervals.get(sessionId);
+    
+    // Only adjust if there's a significant change (>20%)
+    if (currentInterval && Math.abs(newInterval - this.DEFAULT_SEGMENT_INTERVAL_MS) / this.DEFAULT_SEGMENT_INTERVAL_MS > 0.2) {
+      this.logger.debug(`Adjusting segment interval for ${sessionId}: ${this.DEFAULT_SEGMENT_INTERVAL_MS}ms -> ${newInterval}ms (avg latency: ${avgLatency}ms)`);
+      
+      // Clear existing interval
+      clearInterval(currentInterval);
+      
+      // Start new interval
+      this.startVideoSegmentUpload(sessionId, newInterval);
+      this.sessionSegmentIntervals.set(sessionId, this.videoSegmentIntervals.get(sessionId));
+    }
+  }
+
   private async createAndUploadVideoSegment(sessionId: string): Promise<void> {
-    // ... (이하 동일, 내용 생략) ...
+    const startTime = Date.now();
+    
     try {
       const frames = this.frameBuffer.get(sessionId);
       if (!frames || frames.length === 0) {
@@ -132,9 +462,11 @@ export class VideoService {
 
       const startTimestamp = frames[0].timestamp;
       const endTimestamp = frames[frames.length - 1].timestamp;
+      
+      // Remove base64 serialization for efficiency
       const serializedFrames = frames.map(frame => ({
         ...frame,
-        frameBuffer: frame.frameBuffer.toString('base64')
+        frameBuffer: frame.frameBuffer, // Keep as Buffer
       }));
 
       await this.videoQueue.add('merge-video', {
@@ -142,29 +474,95 @@ export class VideoService {
         frames: serializedFrames,
         segmentNumber,
         startTimestamp,
-        endTimestamp
+        endTimestamp,
       });
 
       const remainingFrames = frames.filter(frame => frame.timestamp > endTimestamp);
       this.frameBuffer.set(sessionId, remainingFrames);
+
+      // Calculate latency and adjust interval
+      const latency = Date.now() - startTime;
+      this.adjustSegmentInterval(sessionId, latency);
     } catch (error) {
       this.logger.error(`영상 세그먼트 작업 추가 실패 (${sessionId}): ${error}`);
     }
   }
 
   async processVideoFrame(frameDto: VideoFrameDto): Promise<void> {
-    // ... (이하 동일, 내용 생략) ...
-    const { sessionId, frameId, frameData, timestamp, sequenceNumber } = frameDto;
+    const { sessionId, frameId, frameData, timestamp, sequenceNumber, fileHash, signature, nonce } = frameDto;
+    
+    // Validate input parameters
+    if (!sessionId || !frameId || !frameData) {
+      this.logger.warn('Missing required parameters in video frame');
+      return;
+    }
+
     if (!this.activeStreams.has(sessionId)) {
       return;
     }
-    const metadata = this.activeStreams.get(sessionId);
 
-    const frameBuffer = Buffer.from(frameData, 'base64');
-    if (frameBuffer.length === 0) {
-      this.logger.warn(`세션 ${sessionId}의 비어있는 프레임 ${frameId} 수신. 무시합니다.`);
+    // 세션별 레이트 리미팅 체크
+    if (!this.checkSessionRateLimit(sessionId)) {
+      this.logger.warn(`Rate limit exceeded for video frame in session ${sessionId}`);
       return;
     }
+
+    // Support both binary and base64 input
+    let frameBuffer: Buffer;
+    if (typeof frameData === 'string') {
+      frameBuffer = Buffer.from(frameData, 'base64');
+    } else if (Buffer.isBuffer(frameData)) {
+      frameBuffer = frameData;
+    } else {
+      this.logger.warn(`Invalid frame data type for frame ${frameId}`);
+      return;
+    }
+
+    // Validate frame size to prevent memory exhaustion
+    const MAX_FRAME_SIZE = 10 * 1024 * 1024; // 10MB limit per frame
+    if (frameBuffer.length > MAX_FRAME_SIZE) {
+      this.logger.warn(`Frame ${frameId} too large (${frameBuffer.length} bytes), rejecting`);
+      return;
+    }
+
+    // 세션 메모리 제한 체크
+    if (!this.checkSessionMemoryLimit(sessionId)) {
+      this.logger.warn(`세션 ${sessionId} 메모리 제한으로 인해 프레임 ${frameId} 거부`);
+      return;
+    }
+
+    // File integrity verification (if hash provided)
+    if (fileHash) {
+      const calculatedHash = this.cryptoService.calculateHash(frameBuffer);
+      if (calculatedHash !== fileHash) {
+        this.logger.error(`File integrity check failed for frame ${frameId} in session ${sessionId}`);
+        return;
+      }
+    }
+
+    // Signature verification (if provided)
+    if (signature && nonce) {
+      const isValid = this.cryptoService.verifySignature(
+        { sessionId, frameId, sequenceNumber },
+        timestamp,
+        nonce,
+        signature,
+      );
+      if (!isValid) {
+        this.logger.error(`Signature verification failed for frame ${frameId} in session ${sessionId}`);
+        return;
+      }
+    }
+
+    if (frameBuffer.length === 0) {
+      this.logger.warn(`세션 ${sessionId}의 비어있는 프레임 ${frameId} 수신, 무시합니다.`);
+      return;
+    }
+
+    // 세션 메모리 사용량 업데이트
+    this.updateSessionMemoryUsage(sessionId, frameBuffer.length);
+
+    const metadata = this.activeStreams.get(sessionId);
 
     const videoFrame: VideoFrameData = {
       frameId,
@@ -175,24 +573,126 @@ export class VideoService {
         width: metadata.quality.width,
         height: metadata.quality.height,
         format: metadata.format,
-        sequenceNumber
-      }
+        sequenceNumber,
+      },
     };
     const frames = this.frameBuffer.get(sessionId) || [];
     frames.push(videoFrame);
-    if (frames.length > (Number(process.env.VIDEO_FRAME_BUFFER_SIZE) || 300)) {
+    
+    // 동적 버퍼 크기 조절 - 메모리 사용량 기반
+    const maxBufferSize = this.calculateDynamicBufferSize(frames.length);
+    if (frames.length > maxBufferSize) {
       frames.shift();
     }
     this.frameBuffer.set(sessionId, frames);
+
+    this.resetSessionTimeout(sessionId);
+  }
+
+  private calculateDynamicBufferSize(currentSize: number): number {
+    const baseSize = Number(process.env.VIDEO_FRAME_BUFFER_SIZE) || 300;
+    const memoryUsage = process.memoryUsage();
+    const heapUsedMB = memoryUsage.heapUsed / 1024 / 1024;
+
+    // 동시 세션 수에 따라 버퍼 크기 조절
+    const sessionCount = this.activeStreams.size;
+    const sessionFactor = Math.max(0.2, 1 - (sessionCount / this.MAX_CONCURRENT_SESSIONS) * 0.8);
+
+    // 메모리 사용량이 400MB를 넘으면 버퍼 크기 줄임 (400MB로 낮춤)
+    if (heapUsedMB > 400) {
+      this.logger.warn(`High memory usage detected: ${heapUsedMB.toFixed(2)}MB, reducing buffer size`);
+      return Math.max(30, Math.floor(baseSize * 0.2 * sessionFactor));
+    }
+    // 메모리 사용량이 200MB 미만이면 버퍼 크기 늘림 (200MB로 낮춤)
+    if (heapUsedMB < 200) {
+      return Math.min(200, Math.floor(baseSize * sessionFactor));
+    }
+    return Math.floor(baseSize * sessionFactor);
+  }
+
+  private checkSessionMemoryLimit(sessionId: string): boolean {
+    const currentMemory = this.sessionMemoryUsage.get(sessionId) || 0;
+    if (currentMemory > this.MAX_SESSION_MEMORY_MB) {
+      this.logger.warn(`세션 ${sessionId} 메모리 제한 초과: ${currentMemory}MB/${this.MAX_SESSION_MEMORY_MB}MB`);
+      return false;
+    }
+    return true;
+  }
+
+  private updateSessionMemoryUsage(sessionId: string, frameSize: number): void {
+    const currentMemory = this.sessionMemoryUsage.get(sessionId) || 0;
+    const frameSizeMB = frameSize / 1024 / 1024;
+    this.sessionMemoryUsage.set(sessionId, currentMemory + frameSizeMB);
+  }
+
+  private logMemoryUsage(): void {
+    const memoryUsage = process.memoryUsage();
+    const heapUsedMB = memoryUsage.heapUsed / 1024 / 1024;
+    const heapTotalMB = memoryUsage.heapTotal / 1024 / 1024;
+    const rssMB = memoryUsage.rss / 1024 / 1024;
+
+    this.logger.debug(
+      `Memory Usage - Heap: ${heapUsedMB.toFixed(2)}MB/${heapTotalMB.toFixed(2)}MB, RSS: ${rssMB.toFixed(2)}MB, Active Sessions: ${this.activeStreams.size}`,
+    );
+  }
+
+  private cleanupOldTempFiles(): void {
+    const fs = require('fs');
+    const path = require('path');
+    const tempDir = '/tmp';
+
+    try {
+      if (!fs.existsSync(tempDir)) {
+        return;
+      }
+
+      const files = fs.readdirSync(tempDir);
+      const now = Date.now();
+      const maxAge = 60 * 60 * 1000; // 1시간
+
+      let cleanedCount = 0;
+      for (const file of files) {
+        if (file.startsWith('video-frames-') || file.startsWith('output-')) {
+          const filePath = path.join(tempDir, file);
+          try {
+            const stats = fs.statSync(filePath);
+            const age = now - stats.mtimeMs;
+
+            if (age > maxAge) {
+              if (stats.isDirectory()) {
+                fs.rmSync(filePath, { recursive: true, force: true });
+              } else {
+                fs.unlinkSync(filePath);
+              }
+              cleanedCount++;
+              this.logger.debug(`Cleaned up old temp file: ${file}`);
+            }
+          } catch (error) {
+            this.logger.error(`Failed to clean up temp file ${file}: ${error}`);
+          }
+        }
+      }
+
+      if (cleanedCount > 0) {
+        this.logger.log(`Cleaned up ${cleanedCount} old temp files`);
+      }
+    } catch (error) {
+      this.logger.error(`Temp file cleanup failed: ${error}`);
+    }
   }
 
   async processAudioFrame(
     audioFrameDto: AudioFrameDto,
   ): Promise<string | null> {
-    // ... (이하 동일, 내용 생략) ...
     const { sessionId, frameId, audioData } = audioFrameDto;
 
     if (!this.activeStreams.has(sessionId)) {
+      return null;
+    }
+
+    // 세션별 레이트 리미팅 체크
+    if (!this.checkSessionRateLimit(sessionId)) {
+      this.logger.warn(`Rate limit exceeded for audio frame in session ${sessionId}`);
       return null;
     }
     
@@ -210,70 +710,83 @@ export class VideoService {
     this.logger.debug(`[VideoService] STT API 호출 시도... (오디오 크기: ${audioBuffer.length} bytes)`);
 
     try {
-      const audioConfig = {
-        encoding:
-          protos.google.cloud.speech.v1.RecognitionConfig.AudioEncoding
-            .WEBM_OPUS,
-        sampleRateHertz: 48000,
-        languageCode: 'ko-KR',
-        enableAutomaticPunctuation: true,
-      };
-
-      const audio = { content: audioBuffer.toString('base64') };
-
-      const request = {
-        audio: audio,
-        config: audioConfig,
-      };
-
-      let response;
-      try {
-        const sttStartTime = Date.now();
-        this.logger.debug(`[LATENCY] (2) STT API 호출 시작... (ID: ${frameId})`);
-        
-        [response] = await (this.speechClient.recognize(request) as any);
-        
-        const sttEndTime = Date.now();
-        this.logger.debug(`[LATENCY] (2) STT API 처리 시간: ${sttEndTime - sttStartTime}ms (ID: ${frameId})`);
-
-      } catch (apiError: any) {
-        this.logger.error(
-          `❌ STT API 호출 오류 (${frameId}): ${apiError?.message || apiError}`,
-        );
-        throw apiError;
-      }
-
-      let transcription = '';
-      try {
-        transcription = response.results
-          .map((result: any) => result.alternatives?.[0]?.transcript || '')
-          .filter((t: string) => t.length > 0)
-          .join('\n');
-      } catch (parseError: any) {
-        this.logger.error(
-          `❌ STT 응답 파싱 오류 (${frameId}): ${parseError?.message || parseError}`,
-        );
-        throw parseError;
-      }
-
+      const transcription = await this.callSTTWithRetry(audioBuffer, frameId);
+      
       if (transcription) {
         this.logger.debug(`[VideoService] STT Transcription Result: ${transcription}`);
         await this.llmService.callGeminiWithHistory(
           sessionId,
           transcription,
           { provider: 'gemini', model: 'gemini-2.5-flash-lite' },
-          'VideoService.processAudioFrame', // 💡 호출자 정보 전달
+          'VideoService.processAudioFrame',
         );
+        this.resetSessionTimeout(sessionId);
         return transcription;
       } else {
-        this.logger.warn(`[VideoService] STT API는 성공했으나, 변환된 텍스트가 없습니다. (Empty Result)`);
+        this.logger.warn('[VideoService] STT API는 성공했으나, 변환된 텍스트가 없습니다. (Empty Result)');
         return null;
       }
-    } catch (sttError: any) {
+    } catch (sttError: unknown) {
+      const errorMessage = sttError instanceof Error ? sttError.message : String(sttError);
       this.logger.error(
-        `❌ STT 변환 실패 (${frameId}): ${sttError?.message || sttError}`,
+        `❌ STT 변환 실패 (${frameId}): ${errorMessage}`,
       );
       return null;
+    }
+  }
+
+  private async callSTTWithRetry(audioBuffer: Buffer, frameId: string, attempt: number = 1): Promise<string> {
+    const audioConfig = {
+      encoding:
+        protos.google.cloud.speech.v1.RecognitionConfig.AudioEncoding
+          .WEBM_OPUS,
+      sampleRateHertz: 48000,
+      languageCode: 'ko-KR',
+      enableAutomaticPunctuation: true,
+    };
+
+    const audio = { content: audioBuffer.toString('base64') };
+    const request = { audio: audio, config: audioConfig };
+
+    try {
+      const sttStartTime = Date.now();
+      this.logger.debug(`[LATENCY] (2) STT API 호출 시작... (ID: ${frameId}, Attempt: ${attempt})`);
+
+      const [response] = await (this.speechClient.recognize(request) as any);
+
+      const sttEndTime = Date.now();
+      this.logger.debug(`[LATENCY] (2) STT API 처리 시간: ${sttEndTime - sttStartTime}ms (ID: ${frameId})`);
+
+      let transcription = '';
+      try {
+        transcription = response.results
+          .map((result: { alternatives?: { transcript?: string }[] }) => result.alternatives?.[0]?.transcript || '')
+          .filter((t: string) => t.length > 0)
+          .join('\n');
+      } catch (parseError: unknown) {
+        const parseErrorMessage = parseError instanceof Error ? parseError.message : String(parseError);
+        this.logger.error(
+          `❌ STT 응답 파싱 오류 (${frameId}): ${parseErrorMessage}`,
+        );
+        throw parseError;
+      }
+
+      return transcription;
+    } catch (apiError: unknown) {
+      const apiErrorMessage = apiError instanceof Error ? apiError.message : String(apiError);
+      this.logger.error(
+        `❌ STT API 호출 오류 (${frameId}, Attempt: ${attempt}): ${apiErrorMessage}`,
+      );
+
+      if (attempt < this.MAX_RETRY_ATTEMPTS) {
+        // 지수 백오프 적용: 1초, 2초, 4초, 8초, 16초
+        const backoffDelay = this.RETRY_DELAY_MS * Math.pow(2, attempt - 1);
+        this.logger.warn(`Retrying STT call in ${backoffDelay}ms... (Attempt ${attempt + 1}/${this.MAX_RETRY_ATTEMPTS})`);
+        await new Promise(resolve => setTimeout(resolve, backoffDelay));
+        return this.callSTTWithRetry(audioBuffer, frameId, attempt + 1);
+      }
+
+      throw apiError;
     }
   }
 
@@ -287,7 +800,7 @@ export class VideoService {
   }
 
   async stopVideoStream(stopStreamDto: StopVideoStreamDto): Promise<void> {
-    const { sessionId } = stopStreamDto; // reason 제거
+    const { sessionId } = stopStreamDto;
 
     if (!this.activeStreams.has(sessionId)) {
       this.logger.warn(`[VideoService] 중지 요청: 세션(${sessionId})이 활성 상태가 아님.`);
@@ -302,12 +815,24 @@ export class VideoService {
       this.videoSegmentIntervals.delete(sessionId);
     }
 
+    const sessionTimeout = this.sessionTimeouts.get(sessionId);
+    if (sessionTimeout) {
+      clearTimeout(sessionTimeout);
+      this.sessionTimeouts.delete(sessionId);
+    }
+
+    const rateLimitReset = this.sessionRequestResetInterval.get(sessionId);
+    if (rateLimitReset) {
+      clearInterval(rateLimitReset);
+      this.sessionRequestResetInterval.delete(sessionId);
+    }
+
     await this.createAndUploadVideoSegment(sessionId);
 
     try {
       const userId = metadata?.userId;
       if (userId) {
-        this.llmService.setCurrentSessionId(sessionId); // 💡 [추가] 최종 일기 생성 전 세션 ID 설정
+        this.llmService.setCurrentSessionId(sessionId);
         await this.generateAndSaveFinalDiary(sessionId, userId);
       } else {
         this.logger.warn(
@@ -316,22 +841,22 @@ export class VideoService {
       }
     } catch (error) {
       this.logger.error(`최종 일기 생성 중 오류 발생: ${error}`);
-      // throw error; // 💡 스트림 중단을 막지 않기 위해 throw 제거
     }
 
-    // 세션 관련 데이터 정리
     this.activeStreams.delete(sessionId);
     this.frameBuffer.delete(sessionId);
     this.segmentCounters.delete(sessionId);
+    this.sessionRequestCounts.delete(sessionId);
+    this.sessionMemoryUsage.delete(sessionId);
     this.clearSessionEmotions(sessionId);
     this.sessionDiaries.delete(sessionId);
-    
-    // --- 💡 [추가] LLM 서비스의 대화 기록 삭제 ---
     this.llmService.clearConversation(sessionId);
-    // --- 💡 [추가 끝] ---
 
     await this.videoS3Service.cleanupSessionFrames(sessionId);
-    this.logger.log(`[VideoService] 스트림 종료 및 리소스 정리 완료: ${sessionId}`);
+    this.logger.log(`[VideoService] 스트림 종료 및 리소스 정리 완료: ${sessionId} (Active sessions: ${this.activeStreams.size})`);
+
+    // 세션 종료 후 대기열 처리
+    this.processWaitingQueue();
   }
 
   // ... (getActiveStream, getStreamStatus 등 보조 함수 생략) ...
@@ -362,7 +887,7 @@ export class VideoService {
     return VideoStreamStatus.STOPPED;
   }
 
-  getStreamStatistics(sessionId: string): any {
+  getStreamStatistics(sessionId: string): SessionStatistics | null {
     const videoFrames = this.frameBuffer.get(sessionId);
     const stream = this.activeStreams.get(sessionId);
     const videoSegmentCount = this.segmentCounters.get(sessionId);
@@ -390,7 +915,7 @@ export class VideoService {
     };
   }
 
-  async updateStreamQuality(sessionId: string, quality: any): Promise<void> {
+  async updateStreamQuality(sessionId: string, quality: VideoQuality): Promise<void> {
     const stream = this.activeStreams.get(sessionId);
     if (!stream) {
       throw new Error(`스트림을 찾을 수 없습니다: ${sessionId}`);
@@ -413,7 +938,7 @@ export class VideoService {
     this.videoSegmentIntervals.set(sessionId, newVideoInterval);
   }
 
-  getSegmentUploadStatus(): { sessionId: string; video: any }[] {
+  getSegmentUploadStatus(): SegmentUploadStatus[] {
     const allSessions = Array.from(this.activeStreams.keys());
     return allSessions.map((sessionId) => {
       const videoCount = this.segmentCounters.get(sessionId);
@@ -427,7 +952,7 @@ export class VideoService {
     });
   }
 
-  getSessionSegments(sessionId: string): { video: any } {
+  getSessionSegments(sessionId: string): SessionSegments {
     const videoSegmentCount = this.segmentCounters.get(sessionId);
     const videoCount = videoSegmentCount || 0;
     return {
@@ -442,12 +967,7 @@ export class VideoService {
     return this.sessionEmotions.get(sessionId) || [];
   }
 
-  getSessionEmotionSummary(sessionId: string): {
-    averageEmotions: { type: string; score: number }[];
-    dominantEmotions: string[];
-    emotionTimeline: AIVideoResponse[];
-    totalFramesAnalyzed: number;
-  } {
+  getSessionEmotionSummary(sessionId: string): SessionEmotionSummary {
     // ... (이하 동일, 내용 생략) ...
     const emotions = this.getSessionEmotions(sessionId);
 
@@ -496,19 +1016,20 @@ export class VideoService {
   async generateRealtimeDiaryFromEmotion(
     sessionId: string,
     emotions: EmotionScore[],
-  ): Promise<any> {
+  ): Promise<void> {
     this.logger.debug(`[VideoService] generateRealtimeDiaryFromEmotion called for sessionId: ${sessionId}, emotions: ${JSON.stringify(emotions)}`);
     try {
       this.llmService.setCurrentSessionId(sessionId); // 💡 [추가] 실시간 일기 생성 전 세션 ID 설정
       // 💡 [수정] generateRealtimeDiaryStream에 호출자 정보 전달
       await this.llmService.generateRealtimeDiaryStream(
         sessionId,
-        emotions
+        emotions,
       );
-      this.logger.debug(`[VideoService] Realtime Diary Stream 요청 완료`);
+      this.logger.debug('[VideoService] Realtime Diary Stream 요청 완료');
       
-    } catch (error) {
-      this.logger.error(`실시간 일기 생성 실패: ${error}`);
+    } catch (error: unknown) {
+      const errorMessage = error instanceof Error ? error.message : String(error);
+      this.logger.error(`실시간 일기 생성 실패: ${errorMessage}`);
       try {
         this.llmService.videoGateway.server.to(sessionId).emit('diary-stream-error', { error: '실시간 일기 생성 중 오류 발생' });
       } catch (e) {
@@ -559,8 +1080,8 @@ export class VideoService {
       // [수정] 평균(average)을 계산하고, 평균값으로 정렬
       const top3Emotions = Array.from(emotionStats.entries())
         .map(([type, stats]) => ({
-            type,
-            score: stats.sum / (stats.count || 1), // 👈 평균 계산
+          type,
+          score: stats.sum / (stats.count || 1), // 👈 평균 계산
         }))
         .sort((a, b) => b.score - a.score) // 👈 '평균값'으로 정렬
         .slice(0, 3);
@@ -585,9 +1106,8 @@ export class VideoService {
 
       if (finalDiary.emotionData && Array.isArray(finalDiary.emotionData)) {
         this.logger.debug(`[VideoService] Raw LLM EmotionData for processing: ${JSON.stringify(finalDiary.emotionData)}`);
-        // (any) 캐스팅으로 TypeScript 오류 회피
-        processedEmotionData = (finalDiary.emotionData as any[])
-          .map((llmEmotion: any) => {
+        processedEmotionData = finalDiary.emotionData
+          .map((llmEmotion) => {
             this.logger.debug(`[VideoService] 매핑 중인 llmEmotion: ${JSON.stringify(llmEmotion)}`);
 
             // 1. EmotionType 결정 (LLM 응답의 emotion 사용)
@@ -595,33 +1115,31 @@ export class VideoService {
             const emotionEnum = emotionStringToEnumMap[emotionString] || EmotionType.NEUTRAL;
             this.logger.debug(`[VideoService] 변환된 emotionString: ${emotionString}, 매핑된 emotionEnum: ${emotionEnum}`);
 
-            // 2. ScoreText 결정 (LLM 응답의 다양한 점수 필드 처리)
             let rawScore: number | undefined;
-            if (llmEmotion.score !== undefined) {
-              rawScore = Number(llmEmotion.score);
-            } else if (llmEmotion.percentage !== undefined) {
-              rawScore = Number(llmEmotion.percentage);
-            } else if (llmEmotion.intensity !== undefined) {
-              rawScore = Number(llmEmotion.intensity);
-            } else if (llmEmotion.value !== undefined) {
-              rawScore = Number(llmEmotion.value);
+            if (typeof llmEmotion.score === 'number') {
+              rawScore = llmEmotion.score;
+            } else if (typeof llmEmotion.percentage === 'number') {
+              rawScore = llmEmotion.percentage;
+            } else if (typeof llmEmotion.intensity === 'number') {
+              rawScore = llmEmotion.intensity;
+            } else if (typeof llmEmotion.value === 'number') {
+              rawScore = llmEmotion.value;
             }
             const scoreText = rawScore !== undefined ? `${rawScore.toFixed(0)}% 감지` : '감지';
             this.logger.debug(`[VideoService] 최종 scoreText: ${scoreText}`);
 
-            // 3. Summary 및 Cause 결정 (LLM이 제공하면 사용, 아니면 기본값 생성)
-            const summary = llmEmotion.summary;
-            const cause = llmEmotion.cause;
+            let summary = llmEmotion.summary;
+            let cause = llmEmotion.cause;
 
-            if (summary === undefined || summary === null || String(summary).trim() === '') {
-                const errorMessage = `[VideoService] LLM이 summary를 생성하지 못했거나 비어있습니다. (llmEmotion: ${JSON.stringify(llmEmotion)})`;
-                this.logger.error(errorMessage);
-                throw new Error(errorMessage);
+            if (summary === undefined || summary === null || (typeof summary === 'string' && summary.trim() === '')) {
+              const errorMessage = `[VideoService] LLM이 summary를 생성하지 못했거나 비어있습니다. 기본값 사용. (llmEmotion: ${JSON.stringify(llmEmotion)})`;
+              this.logger.warn(errorMessage);
+              summary = '감정이 감지되었습니다';
             }
-            if (cause === undefined || cause === null || String(cause).trim() === '') {
-                const errorMessage = `[VideoService] LLM이 cause를 생성하지 못했거나 비어있습니다. (llmEmotion: ${JSON.stringify(llmEmotion)})`;
-                this.logger.error(errorMessage);
-                throw new Error(errorMessage);
+            if (cause === undefined || cause === null || (typeof cause === 'string' && cause.trim() === '')) {
+              const errorMessage = `[VideoService] LLM이 cause를 생성하지 못했거나 비어있습니다. 기본값 사용. (llmEmotion: ${JSON.stringify(llmEmotion)})`;
+              this.logger.warn(errorMessage);
+              cause = '대화 내용을 바탕으로 감정이 분석되었습니다';
             }
 
             const processed = {
@@ -660,10 +1178,10 @@ export class VideoService {
       } catch (dbError) {
         this.logger.error(`일기 DB 저장 실패: ${dbError}`);
         if (dbError instanceof Error) {
-            this.logger.error(`DB Error Message: ${dbError.message}`);
-            this.logger.error(`DB Error Stack: ${dbError.stack}`);
+          this.logger.error(`DB Error Message: ${dbError.message}`);
+          this.logger.error(`DB Error Stack: ${dbError.stack}`);
         } else {
-            this.logger.error(`Unknown DB Error: ${JSON.stringify(dbError)}`);
+          this.logger.error(`Unknown DB Error: ${JSON.stringify(dbError)}`);
         }
       }
 
@@ -672,8 +1190,9 @@ export class VideoService {
       // this.sessionDiaries.delete(sessionId);
 
       return finalDiary;
-    } catch (error) {
-      this.logger.error(`최종 일기 생성 실패: ${error}`);
+    } catch (error: unknown) {
+      const errorMessage = error instanceof Error ? error.message : String(error);
+      this.logger.error(`최종 일기 생성 실패: ${errorMessage}`);
       throw error;
     }
   }
@@ -709,9 +1228,10 @@ export class VideoService {
       }
 
       return aiResponse;
-    } catch (error) {
+    } catch (error: unknown) {
+      const errorMessage = error instanceof Error ? error.message : String(error);
       this.logger.error(
-        `AI 세그먼트 분석 실패 (${sessionId}, 세그먼트 ${segmentNumber}): ${error}`,
+        `AI 세그먼트 분석 실패 (${sessionId}, 세그먼트 ${segmentNumber}): ${errorMessage}`,
       );
       throw error;
     }
@@ -719,22 +1239,21 @@ export class VideoService {
 
   private async callLambdaForAnalysisSegment(
     sessionId: string,
-    videoUrl: string, // 👈 'https://...' URL이 여기로 들어옵니다.
+    videoUrl: string,
     startTimestamp: number,
     endTimestamp: number,
   ): Promise<AIVideoResponse> {
-    // ... (이하 동일, 내용 생략) ...
     this.logger.debug(`[VideoService] callLambdaForAnalysisSegment called with videoUrl: ${videoUrl}`);
-    const API_GATEWAY_URL = this.AI_API_GATEWAY_URL; // 💡 생성자에서 주입받은 URL 사용
+    const API_GATEWAY_URL = this.AI_API_GATEWAY_URL;
 
     const s3Uri = videoUrl.replace(
-        /^https:\/\/([^.]+)\.s3\.[^.]+\.amazonaws\.com\/(.*)$/, // 💡 유연한 S3 URI 변환
-        's3://$1/$2'
+      /^https:\/\/([^.]+)\.s3\.[^.]+\.amazonaws\.com\/(.*)$/,
+      's3://$1/$2',
     );
     
     if (!s3Uri.startsWith('s3://')) {
-        this.logger.error(`S3 URI 변환 실패: ${videoUrl}`);
-        throw new Error('S3 URI 변환에 실패했습니다.');
+      this.logger.error(`S3 URI 변환 실패: ${videoUrl}`);
+      throw new Error('S3 URI 변환에 실패했습니다.');
     }
 
     const requestBody = {
@@ -742,15 +1261,38 @@ export class VideoService {
     };
 
     this.logger.debug(`[VideoService] Lambda Request Body: ${JSON.stringify(requestBody)}`);
+    
+    try {
+      return await this.callLambdaWithRetry(API_GATEWAY_URL, requestBody, sessionId, videoUrl, startTimestamp);
+    } catch (error: unknown) {
+      this.logger.error(`API Gateway 호출 실패 (세그먼트): ${error}`);
+      if (axios.isAxiosError(error) && error.response) {
+        this.logger.error(`Axios Error Details: ${JSON.stringify(error.response.data)}`);
+      }
+      throw error;
+    }
+  }
+
+  private async callLambdaWithRetry(
+    apiUrl: string,
+    requestBody: LambdaRequestBody,
+    sessionId: string,
+    videoUrl: string,
+    startTimestamp: number,
+    attempt: number = 1,
+  ): Promise<AIVideoResponse> {
     try {
       const headers = {
         'Content-Type': 'application/json',
       };
       
       const lambdaStartTime = Date.now();
-      this.logger.debug(`[LATENCY] (1) Lambda API 호출 시작... (URI: ${s3Uri})`);
+      this.logger.debug(`[LATENCY] (1) Lambda API 호출 시작... (Attempt: ${attempt})`);
       
-      const response = await axios.post<any>(API_GATEWAY_URL, requestBody, { headers });
+      const response = await axios.post<LambdaResponseData>(apiUrl, requestBody, { 
+        headers,
+        timeout: 30000, // 30초 타임아웃
+      });
       
       const lambdaEndTime = Date.now();
       this.logger.debug(`[LATENCY] (1) Lambda API 처리 시간: ${lambdaEndTime - lambdaStartTime}ms`);
@@ -758,18 +1300,17 @@ export class VideoService {
       let responsePayload: LambdaFullResponse; 
       this.logger.debug(`[VideoService] Lambda Raw Response Data: ${JSON.stringify(response.data)}`);
       
-      // 💡 [추가] Lambda 응답 파싱 강화
       if (response.data && typeof response.data.body === 'string') {
         try {
-            responsePayload = JSON.parse(response.data.body) as LambdaFullResponse;
+          responsePayload = JSON.parse(response.data.body) as LambdaFullResponse;
         } catch (parseError) {
-            this.logger.error(`Lambda 응답 (body 문자열) 파싱 실패: ${parseError}`);
-            responsePayload = response.data as LambdaFullResponse;
+          this.logger.error(`Lambda 응답 (body 문자열) 파싱 실패: ${parseError}`);
+          responsePayload = response.data as LambdaFullResponse;
         }
       } else if (response.data) {
         responsePayload = response.data as LambdaFullResponse;
       } else {
-        this.logger.error(`API Gateway 응답 데이터가 유효하지 않습니다.`);
+        this.logger.error('API Gateway 응답 데이터가 유효하지 않습니다.');
         throw new Error('API Gateway 응답 데이터가 유효하지 않습니다.');
       }
       
@@ -786,17 +1327,21 @@ export class VideoService {
       );
       const timestamp = new Date().toISOString(); 
       return {
-        frameId: `${sessionId}-${startTimestamp}`, // 💡 고유 ID 생성
+        frameId: `${sessionId}-${startTimestamp}`,
         sessionId,
         frameUrl: videoUrl,
         emotions: emotionsForNest, 
         timestamp,
       };
-    } catch (error) {
-      this.logger.error(`API Gateway 호출 실패 (세그먼트): ${error}`);
-      if (axios.isAxiosError(error) && error.response) {
-        this.logger.error(`Axios Error Details: ${JSON.stringify(error.response.data)}`);
+    } catch (error: unknown) {
+      this.logger.error(`Lambda API 호출 실패 (Attempt: ${attempt}): ${error}`);
+      
+      if (attempt < this.MAX_RETRY_ATTEMPTS) {
+        this.logger.warn(`Retrying Lambda call in ${this.RETRY_DELAY_MS * attempt}ms...`);
+        await new Promise(resolve => setTimeout(resolve, this.RETRY_DELAY_MS * attempt));
+        return this.callLambdaWithRetry(apiUrl, requestBody, sessionId, videoUrl, startTimestamp, attempt + 1);
       }
+      
       throw error;
     }
   }

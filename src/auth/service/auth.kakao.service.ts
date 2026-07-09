@@ -28,8 +28,8 @@ export class AuthKakaoService implements ISocialAuthService {
         'Content-Type': 'application/json',
       },
       params: {
-        property_keys: '["kakao_account.profile.nickname", "kakao_account.email"]'
-      }
+        property_keys: '["kakao_account.profile.nickname", "kakao_account.email"]',
+      },
     });
     
     const kakaoAccount = userResponse.data.kakao_account;
@@ -37,12 +37,10 @@ export class AuthKakaoService implements ISocialAuthService {
     
     if (kakaoAccount && kakaoAccount.email) {
       email = kakaoAccount.email;
-    } 
-    else if (kakaoAccount && kakaoAccount.profile && kakaoAccount.profile.nickname) {
+    } else if (kakaoAccount && kakaoAccount.profile && kakaoAccount.profile.nickname) {
       const nickname = kakaoAccount.profile.nickname;
       email = `${nickname}@kakao.com`;
-    } 
-    else {
+    } else {
       const userId = userResponse.data.id;
       email = `kakao_user_${userId}@kakao.com`;
     }

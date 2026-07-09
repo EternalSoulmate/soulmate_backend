@@ -5,7 +5,9 @@ import { RedisConnection } from '../../common/databases/redis/redisConnect';
 @Injectable()
 export class AuthRedisService {
   private readonly redis: Redis;
+
   private readonly TOKEN_PREFIX = 'token:';
+
   private readonly BLACKLIST_PREFIX = 'blacklist:';
   
   constructor(private readonly redisConnection: RedisConnection) {
@@ -17,14 +19,14 @@ export class AuthRedisService {
       `${this.TOKEN_PREFIX}${refreshToken}`,
       userId,
       'EX',
-      ttl
+      ttl,
     );
     
     await this.redis.sadd(`${this.TOKEN_PREFIX}user:${userId}`, refreshToken);
   }
 
   async getUserIdByRefreshToken(refreshToken: string): Promise<string | null> {
-    return await this.redis.get(`${this.TOKEN_PREFIX}${refreshToken}`);
+    return this.redis.get(`${this.TOKEN_PREFIX}${refreshToken}`);
   }
 
   async removeRefreshToken(refreshToken: string): Promise<void> {
@@ -55,7 +57,7 @@ export class AuthRedisService {
       `${this.BLACKLIST_PREFIX}${token}`,
       '1',
       'EX',
-      ttl
+      ttl,
     );
   }
 

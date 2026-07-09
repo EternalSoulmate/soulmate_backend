@@ -22,3 +22,34 @@ COPY . .
 
 # 개발용 디버그 실행
 CMD ["npm", "run", "start:dev"]
+
+FROM node:20-alpine AS builder
+
+WORKDIR /usr/src/app
+
+RUN apk add --no-cache python3 make g++ ffmpeg
+
+COPY package*.json ./
+RUN npm ci
+
+COPY . .
+RUN npm run build
+
+FROM node:20-alpine AS production
+
+WORKDIR /usr/src/app
+
+ENV NODE_ENV=production
+ENV TZ=Asia/Seoul
+
+RUN apk add --no-cache ffmpeg curl
+
+COPY package*.json ./
+RUN npm ci --omit=dev
+
+COPY --from=builder /usr/src/app/dist ./dist
+COPY --from=builder /usr/src/app/public ./public
+
+USER node
+
+CMD ["node", "dist/main.js"]

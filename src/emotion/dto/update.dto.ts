@@ -1,12 +1,12 @@
-import { IsNotEmpty, IsNumber, IsOptional, IsString } from "class-validator";
-import { EmotionType } from "src/common/databases/postgre/entity/emotion.entity";
+import { IsNotEmpty, IsNumber, IsOptional, IsString } from 'class-validator';
+import { EmotionType } from 'src/common/databases/postgre/entity/emotion.entity';
 export class UpdateEmotionDto {
     
-    @IsString()
-    @IsOptional()
+  @IsString()
+  @IsOptional()
     emotionType?: EmotionType;
 
-    @IsString()
-    @IsOptional()
+  @IsString()
+  @IsOptional()
     imageUrl?: string;
 }

@@ -6,7 +6,7 @@ export type TokenProvider = 'kakao' | 'google' | 'apple' | 'email';
 export const AUTH_ROUTES = {
   BASE: 'auth',
   LOGIN: 'login',
-  REFRESH: 'refresh'
+  REFRESH: 'refresh',
 };
 
 export class AuthUserDto {
@@ -16,7 +16,7 @@ export class AuthUserDto {
   })
   @IsNotEmpty()
   @IsString()
-  id: string;
+    id: string;
 
   @ApiProperty({
     description: '사용자 이름',
@@ -24,7 +24,7 @@ export class AuthUserDto {
   })
   @IsNotEmpty()
   @IsString()
-  username: string;
+    username: string;
 
   @ApiProperty({
     description: '이메일 주소',
@@ -32,7 +32,7 @@ export class AuthUserDto {
   })
   @IsNotEmpty()
   @IsEmail()
-  email: string;
+    email: string;
 
   @ApiProperty({
     description: '소셜 로그인 제공자',
@@ -41,7 +41,7 @@ export class AuthUserDto {
   })
   @IsNotEmpty()
   @IsIn(['kakao', 'google', 'apple'])
-  provider: TokenProvider;
+    provider: TokenProvider;
 
   @ApiProperty({
     description: '소셜 로그인 제공자의 사용자 ID',
@@ -49,7 +49,7 @@ export class AuthUserDto {
   })
   @IsNotEmpty()
   @IsString()
-  providerId: string;
+    providerId: string;
 }
 
 export class UserInfoResponseDto {
@@ -57,55 +57,55 @@ export class UserInfoResponseDto {
     description: '사용자 ID',
     example: '123e4567-e89b-12d3-a456-426614174000',
   })
-  id: string;
+    id: string;
 
   @ApiProperty({
     description: '사용자 이름',
     example: '홍길동',
   })
-  username: string;
+    username: string;
 
   @ApiProperty({
     description: '이메일 주소',
     example: 'user@example.com',
   })
-  email: string;
+    email: string;
 }
 
 export class ErrorResponseDto {
   @ApiProperty({
     description: 'HTTP 상태 코드',
-    example: 401
+    example: 401,
   })
-  code: number;
+    code: number;
 
   @ApiProperty({
     description: '에러 발생 시간',
-    example: '2023-09-01T12:00:00.000Z'
+    example: '2023-09-01T12:00:00.000Z',
   })
-  timestamp: string;
+    timestamp: string;
 
   @ApiProperty({
     description: '요청 경로',
-    example: '/auth/login'
+    example: '/auth/login',
   })
-  path: string;
+    path: string;
 
   @ApiProperty({
     description: '요청 메서드',
-    example: 'POST'
+    example: 'POST',
   })
-  method: string;
+    method: string;
 
   @ApiProperty({
     description: '에러 메시지',
-    example: '유효하지 않은 토큰입니다.'
+    example: '유효하지 않은 토큰입니다.',
   })
-  message: string;
+    message: string;
 
   @ApiProperty({
     description: '에러 유형',
-    example: 'InvalidTokenException'
+    example: 'InvalidTokenException',
   })
-  error: string;
+    error: string;
 }

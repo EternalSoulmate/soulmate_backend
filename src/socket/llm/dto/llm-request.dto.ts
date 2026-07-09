@@ -7,47 +7,47 @@ const PROMPT_TYPES: PromptType[] = ['diary_summary', 'emotion_analysis', 'advice
 
 export class EmotionDataDto {
   @IsString()
-  type: string;
+    type: string;
 
   @IsNumber()
-  score: number;
+    score: number;
 }
 
 export class LLMRequestDto {
   @IsString()
   @IsIn(LLM_PROVIDERS)
-  provider: LLMProvider;
+    provider: LLMProvider;
 
   @IsString()
   @IsIn(PROMPT_TYPES)
-  promptType: PromptType;
+    promptType: PromptType;
 
   @IsString()
   @IsOptional()
-  model?: string;
+    model?: string;
 
   @IsNumber()
   @IsOptional()
-  temperature?: number = 0.7;
+    temperature?: number = 0.7;
 
   @IsNumber()
   @IsOptional()
-  maxTokens?: number = 2000;
+    maxTokens?: number = 2000;
 }
 
 export class DiaryGenerationRequestDto extends LLMRequestDto {
   @IsString()
-  sessionId: string;
+    sessionId: string;
 
   @IsString()
-  userId: string;
+    userId: string;
 
   @IsArray()
   @ValidateNested({ each: true })
   @Type(() => EmotionDataDto)
-  emotionData: EmotionDataDto[];
+    emotionData: EmotionDataDto[];
 
   @IsString()
   @IsOptional()
-  conversationTranscript?: string;
+    conversationTranscript?: string;
 }

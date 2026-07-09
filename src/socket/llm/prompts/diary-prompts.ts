@@ -1,4 +1,4 @@
-import { DiaryGenerationRequest } from '../type/llm.types'; // 경로는 실제 프로젝트에 맞게 수정하세요
+import { DiaryGenerationRequest, CustomPromptVariables } from '../type/llm.types';
 
 /**
  * LLM에 전달할 프롬프트 문자열을 생성하는 서비스입니다.
@@ -79,12 +79,12 @@ export class DiaryPrompts {
    */
   static getCustomPrompt(
     template: string,
-    variables: Record<string, any>,
+    variables: CustomPromptVariables,
   ): string {
-    // 기존 DiaryPrompts.getCustomPrompt의 로직을 그대로 가져옴
     let prompt = template;
     for (const key in variables) {
-      prompt = prompt.replace(new RegExp(`\\{${key}\\}`, 'g'), variables[key]);
+      const value = String(variables[key]);
+      prompt = prompt.replace(new RegExp(`\\{${key}\\}`, 'g'), value);
     }
     return prompt;
   }

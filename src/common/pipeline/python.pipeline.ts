@@ -6,7 +6,7 @@ export class PythonPipeline {
   async executePython<T>(
     scriptPath: string,
     args: string[] = [],
-    input?: any,
+    input?: Record<string, unknown>,
   ): Promise<T> {
     return new Promise((resolve, reject) => {
       const pythonProcess = spawn('python3', [scriptPath, ...args]);

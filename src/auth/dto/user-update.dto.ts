@@ -9,7 +9,7 @@ export class UserUpdateDto {
   })
   @IsString()
   @IsOptional()
-  username?: string;
+    username?: string;
 
   @ApiProperty({
     description: '사용자 이메일',
@@ -18,7 +18,7 @@ export class UserUpdateDto {
   })
   @IsEmail()
   @IsOptional()
-  email?: string;
+    email?: string;
 
   @ApiProperty({
     description: '사용자 비밀번호 (최소 8자)',
@@ -28,7 +28,7 @@ export class UserUpdateDto {
   @IsString()
   @IsOptional()
   @MinLength(8)
-  password?: string;
+    password?: string;
 
   @ApiProperty({
     description: '프로필 이미지 URL',
@@ -37,5 +37,5 @@ export class UserUpdateDto {
   })
   @IsString()
   @IsOptional()
-  profileImageUrl?: string;
+    profileImageUrl?: string;
 } 

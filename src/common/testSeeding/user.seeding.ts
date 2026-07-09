@@ -1,24 +1,24 @@
-import { UsersService } from "../../users/users.service";
-import { faker } from "@faker-js/faker/locale/ko";
-import { Injectable } from "@nestjs/common";
-import { Command, Positional } from "nestjs-command";
-import { CreateUserReqDto } from "src/users/dto/createUser";
+import { UsersService } from '../../users/users.service';
+import { faker } from '@faker-js/faker/locale/ko';
+import { Injectable } from '@nestjs/common';
+import { Command, Positional } from 'nestjs-command';
+import { CreateUserReqDto } from 'src/users/dto/createUser';
 
 @Injectable()
 export class UserSeeding {
   constructor(private readonly userService: UsersService) {}
 
   @Command({
-    command: "user:seed <count>",
-    describe: "Seed users",
+    command: 'user:seed <count>',
+    describe: 'Seed users',
   })
   async userSeeding(
-    @Positional({
-      name: "count",
-      describe: "the number of admin users to seed",
-      type: "number",
-    })
-    count: number
+  @Positional({
+    name: 'count',
+    describe: 'the number of admin users to seed',
+    type: 'number',
+  })
+    count: number,
   ) {
     console.log(`${count}명의 테스트 사용자를 생성합니다...`);
 

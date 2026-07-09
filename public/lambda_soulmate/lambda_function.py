@@ -1,7 +1,7 @@
 import os
 import urllib.parse
 from datetime import datetime, timezone
-from typing import Dict, Any
+from typing import Dict, Optional
 import json 
 import sys 
 
@@ -12,7 +12,7 @@ from s3_processor import download_file_from_s3, upload_json_to_s3, download_file
 from emotion_inference import EmotionInferenceProcessor 
 from video_processor import process_video
 
-def lambda_handler(event: Dict[str, Any], context: Any) -> Dict[str, Any]:
+def lambda_handler(event: Dict[str, Optional[str]], context: Optional[object]) -> Dict[str, str]:
     """
     Lambda entrypoint:
     [최종 수정] API Gateway '비-프록시' 통합을 위해 '알맹이' JSON을 반환

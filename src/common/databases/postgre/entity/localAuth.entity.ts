@@ -5,18 +5,23 @@ import {
   JoinColumn,
   OneToOne,
   PrimaryGeneratedColumn,
-} from "typeorm";
-import { User } from "./user.entity";
+} from 'typeorm';
+import { User } from './user.entity';
 
-@Entity("localAuth")
+@Entity('localAuth')
 export class LocalAuth extends BaseEntity {
   @PrimaryGeneratedColumn()
-  id: number;
+    id: number;
 
   @Column()
-  password: string;
+    password: string;
 
-  @OneToOne(() => User)
-  @JoinColumn()
-  user: User;
+  @Column({ name: 'userId' })
+    userId: string;
+
+  @OneToOne(() => User, (user) => user.localAccount, {
+    onDelete: 'CASCADE',
+  })
+  @JoinColumn({ name: 'userId' })
+    user: User;
 }

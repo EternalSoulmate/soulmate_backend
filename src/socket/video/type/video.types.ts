@@ -4,7 +4,7 @@ export enum VideoStreamStatus {
   STREAMING = 'streaming',
   PAUSED = 'paused',
   STOPPED = 'stopped',
-  ERROR = 'error'
+  ERROR = 'error',
 }
 
 export interface AudioFrameData {
@@ -67,13 +67,13 @@ export interface VideoStreamConfig {
 }
 
 export enum LambdaEmotionType {
-  ANGER = 'Anger',//1
-  ANXIETY = 'Anxiety',//2
-  HAPPINESS = 'Happiness',//3
-  NEUTRAL = 'Neutral',//4
-  PANIC = 'Panic',//5
-  SADNESS = 'Sadness',//6
-  WOUND = 'Wound',//7
+  ANGER = 'Anger', //1
+  ANXIETY = 'Anxiety', //2
+  HAPPINESS = 'Happiness', //3
+  NEUTRAL = 'Neutral', //4
+  PANIC = 'Panic', //5
+  SADNESS = 'Sadness', //6
+  WOUND = 'Wound', //7
 }
 
 export interface EmotionScore {
@@ -99,4 +99,57 @@ export interface AIVideoResponse {
   frameUrl: string;
   emotions: EmotionScore[];
   timestamp: string;
+}
+
+export interface WaitingQueueItem {
+  sessionId: string;
+  userId: string;
+  quality: VideoQuality;
+  timestamp: number;
+}
+
+export interface SessionStatistics {
+  sessionId: string;
+  video: {
+    totalFrames: number;
+    recentFrames: number;
+    avgFrameRate: number;
+    totalSegments: number;
+    segmentUploadActive: boolean;
+  };
+  streamDuration: number;
+  quality: VideoQuality;
+}
+
+export interface SegmentUploadStatus {
+  sessionId: string;
+  video: {
+    active: boolean;
+    segmentCount: number;
+  };
+}
+
+export interface SessionSegments {
+  video: {
+    segmentNumber: number;
+    totalSegments: number;
+  };
+}
+
+export interface SessionEmotionSummary {
+  averageEmotions: { type: string; score: number }[];
+  dominantEmotions: string[];
+  emotionTimeline: AIVideoResponse[];
+  totalFramesAnalyzed: number;
+}
+
+export interface LambdaRequestBody {
+  videoUrl: string;
+}
+
+export interface LambdaResponseData {
+  body?: string;
+  summary?: Array<{ type: string; avg_score: number }>;
+  frames?: Array<{ timestamp: string; emotions: EmotionScore[] }>;
+  processed_at?: string;
 }

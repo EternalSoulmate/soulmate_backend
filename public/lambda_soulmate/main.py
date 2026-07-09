@@ -9,8 +9,9 @@ from typing import Dict, Any, List
 from dotenv import load_dotenv
 
 # 로컬 모듈 임포트
-from s3_processor import download_file_from_s3, upload_json_to_s3
+from s3_processor import download_file_from_s3, upload_json_to_s3, download_file_from_url
 from emotion_inference import EmotionInferenceProcessor
+import config
 
 warnings.filterwarnings('ignore')
 load_dotenv()
@@ -18,10 +19,10 @@ load_dotenv()
 # ------------------------------
 # 환경 변수
 # ------------------------------
-S3_MODEL_BUCKET = os.getenv('buket-soulmate')       # 모델이 저장된 버킷
-S3_MODEL_KEY = 'pth/best_model.pth'                 # 모델 파일 경로
-LOCAL_MODEL_PATH = '/tmp/best_model.pth'            # Lambda 내 임시 저장 경로
-FRAME_INTERVAL_SEC = 5                              # 5초마다 추론
+S3_MODEL_BUCKET = os.getenv('S3_MODEL_BUCKET_NAME', 'bucket-soulmate')  # 오타 수정: buket -> bucket
+S3_MODEL_KEY = 'pth/best_model.pth'  # 모델 파일 경로
+LOCAL_MODEL_PATH = '/tmp/best_model.pth'  # Lambda 내 임시 저장 경로
+FRAME_INTERVAL_SEC = 5  # 5초마다 추론
 OUTPUT_BUCKET = os.getenv('S3_RESULT_BUCKET', S3_MODEL_BUCKET)
 RESULT_PREFIX = "results/"
 
@@ -66,15 +67,18 @@ def lambda_handler(event: Dict[str, Any], context: Any) -> Dict[str, Any]:
             video_bucket_name = parts[0]
             video_key = parts[1]
             LOCAL_VIDEO_PATH = f"/tmp/{os.path.basename(video_key)}"
-            download_file_from_s3(video_bucket_name, video_key, LOCAL__PATH)
+            download_file_from_s3(video_bucket_name, video_key, LOCAL_VIDEO_PATH)
         else:
             LOCAL_VIDEO_PATH = f"/tmp/{os.path.basename(video_s3_url)}"
             download_file_from_url(video_s3_url, LOCAL_VIDEO_PATH)
-        inference_processor = EmotionInferenceProcessor(LOCAL_MODEL_PATH)
+        
+        # 모델 초기화 (config.py의 설정 사용)
+        processor = EmotionInferenceProcessor(
+            emotion_model_path=config.LOCAL_EMOTION_MODEL_PATH,
+            scrfd_model_path=config.LOCAL_SCRFD_MODEL_PATH
+        )
 
-        # --- Step 3. 비디오 다운로드 ---
-        download_file_from_s3(video_bucket, video_key, local_video_path)
-
+        local_video_path = LOCAL_VIDEO_PATH
         cap = cv2.VideoCapture(local_video_path)
         if not cap.isOpened():
             raise RuntimeError("Failed to open video file after download.")
@@ -97,7 +101,7 @@ def lambda_handler(event: Dict[str, Any], context: Any) -> Dict[str, Any]:
             if frame_count % frame_interval != 0:
                 continue
 
-            dominant_emotion, emotions_list = inference_processor.process_frame(frame)
+            dominant_emotion, emotions_list = processor.process_frame(frame)
             timestamp_iso = datetime.now(timezone.utc).isoformat(timespec="milliseconds")
 
             # 감정 누적 평균 계산용

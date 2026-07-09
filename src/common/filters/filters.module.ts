@@ -4,7 +4,7 @@ import { ExceptionsFilter } from './exception.filter';
 
 @Module({
   providers: [
-    { provide: APP_FILTER, useClass: ExceptionsFilter }
-  ]
+    { provide: APP_FILTER, useClass: ExceptionsFilter },
+  ],
 })
 export class FiltersModule {} 

@@ -2,11 +2,14 @@
 import cv2
 import numpy as np
 from datetime import datetime, timezone
-from typing import Dict, Any, List
+from typing import Dict, List
 from emotion_inference import EmotionInferenceProcessor
 import config # config.py에서 설정 가져오기
 
-def process_video(local_video_path: str, processor: EmotionInferenceProcessor) -> Dict[str, Any]:
+EmotionData = Dict[str, float]
+FrameResult = Dict[str, str | List[EmotionData]]
+
+def process_video(local_video_path: str, processor: EmotionInferenceProcessor) -> Dict[str, List[EmotionData] | List[FrameResult]]:
     """
     비디오 파일을 열고, 프레임별 추론을 수행한 뒤,
     요약(summary)과 프레임(frames) 결과를 딕셔너리로 반환합니다.
@@ -19,7 +22,7 @@ def process_video(local_video_path: str, processor: EmotionInferenceProcessor) -
     frame_interval = int(fps * config.FRAME_INTERVAL_SEC)
     frame_count = 0
 
-    frame_results: List[Dict[str, Any]] = []
+    frame_results: List[FrameResult] = []
     emotion_accumulator = {}
 
     print(f"🚀 추론 시작 (간격: {config.FRAME_INTERVAL_SEC}초 / {frame_interval}프레임)")

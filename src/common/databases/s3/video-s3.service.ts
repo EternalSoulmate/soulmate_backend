@@ -1,21 +1,21 @@
-import { Injectable, Logger } from '@nestjs/common';
-import { PutObjectCommand, S3Client } from '@aws-sdk/client-s3';
+import { Injectable, Logger, Inject } from '@nestjs/common';
+import { PutObjectCommand, S3Client, ListObjectsV2Command, DeleteObjectsCommand } from '@aws-sdk/client-s3';
+import { S3Connection } from './s3Connect';
 
 @Injectable()
 export class VideoS3Service {
   private readonly logger = new Logger(VideoS3Service.name);
-  private s3Client: S3Client;
+
   private readonly bucketName: string;
 
-  constructor() {
-    this.s3Client = new S3Client({
-      region: process.env.AWS_REGION,
-      credentials: {
-        accessKeyId: process.env.AWS_ACCESS_KEY_ID,
-        secretAccessKey: process.env.AWS_SECRET_ACCESS_KEY,
-      },
-    });
-    this.bucketName = process.env.S3_BUCKET_NAME
+  constructor(
+    @Inject(S3Connection) private readonly s3Connection: S3Connection,
+  ) {
+    this.bucketName = process.env.S3_BUCKET_NAME;
+  }
+
+  private get s3Client(): S3Client {
+    return this.s3Connection.getConnection();
   }
 
   async uploadVideoSegment(
@@ -24,7 +24,7 @@ export class VideoS3Service {
     segmentNumber: number,
     startTimestamp: number,
     endTimestamp: number,
-    format: string = 'webm'
+    format: string = 'webm',
   ): Promise<string> {
     try {
       this.logger.debug(`영상 세그먼트 업로드 시작: ${sessionId} 세그먼트 ${segmentNumber} -> ${startTimestamp} ~ ${endTimestamp}`);
@@ -65,7 +65,7 @@ export class VideoS3Service {
     sessionId: string,
     frameId: string,
     frameBuffer: Buffer,
-    timestamp: number
+    timestamp: number,
   ): Promise<string> {
     try {
       const fileName = `frame_${frameId}_${timestamp}.jpg`;
@@ -101,9 +101,57 @@ export class VideoS3Service {
 
   async cleanupSessionFrames(sessionId: string): Promise<void> {
     try {
-      this.logger.debug(`세션 ${sessionId}의 프레임 정리 완료`);
+      this.logger.log(`Starting cleanup for session ${sessionId}`);
+      
+      // Delete video segments
+      await this.deleteSessionObjects(sessionId, 'segments');
+      
+      // Delete frames
+      await this.deleteSessionObjects(sessionId, 'frames');
+      
+      this.logger.log(`Session cleanup completed for ${sessionId}`);
     } catch (error) {
-      this.logger.error(`세션 정리 실패: ${error}`);
+      this.logger.error(`Session cleanup failed for ${sessionId}: ${error}`);
+      throw error;
+    }
+  }
+
+  private async deleteSessionObjects(sessionId: string, objectType: 'segments' | 'frames'): Promise<void> {
+    const prefix = `video/${sessionId}/${objectType}/`;
+    
+    try {
+      const listCommand = new ListObjectsV2Command({
+        Bucket: this.bucketName,
+        Prefix: prefix,
+      });
+
+      const response = await this.s3Client.send(listCommand);
+      
+      if (response.Contents && response.Contents.length > 0) {
+        const deleteKeys = response.Contents.map(obj => ({ Key: obj.Key }));
+        
+        if (deleteKeys.length > 0) {
+          const deleteCommand = new DeleteObjectsCommand({
+            Bucket: this.bucketName,
+            Delete: {
+              Objects: deleteKeys,
+              Quiet: false,
+            },
+          });
+          
+          const deleteResponse = await this.s3Client.send(deleteCommand);
+          this.logger.debug(`Deleted ${deleteKeys.length} ${objectType} for session ${sessionId}`);
+          
+          if (deleteResponse.Errors && deleteResponse.Errors.length > 0) {
+            this.logger.warn(`Some objects failed to delete: ${JSON.stringify(deleteResponse.Errors)}`);
+          }
+        }
+      } else {
+        this.logger.debug(`No ${objectType} found for session ${sessionId}`);
+      }
+    } catch (error) {
+      this.logger.error(`Failed to delete ${objectType} for session ${sessionId}: ${error}`);
+      throw error;
     }
   }
 }

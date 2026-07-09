@@ -2,35 +2,43 @@ import {
   Entity,
   PrimaryGeneratedColumn,
   Column,
-  JoinColumn,
   OneToOne,
-} from "typeorm";
-import { BaseEntity } from "./base.entity";
-import { LocalAuth } from "./localAuth.entity";
-import { SocialAuth } from "./socialAuth.entity";
+  OneToMany,
+} from 'typeorm';
+import { BaseEntity } from './base.entity';
+import { LocalAuth } from './localAuth.entity';
+import { SocialAuth } from './socialAuth.entity';
+import { Diary } from './diary.entity';
 
-@Entity("users")
+@Entity('users')
 export class User extends BaseEntity {
-  @PrimaryGeneratedColumn("uuid")
-  id: string;
+  @PrimaryGeneratedColumn('uuid')
+    id: string;
 
   @Column({ unique: true })
-  email: string;
+    email: string;
 
-  @Column({ type: "varchar" })
-  name: string;
+  @Column({ type: 'varchar' })
+    name: string;
 
-  @Column({ type: "varchar", nullable: true })
-  profileImage: string;
+  @Column({ type: 'varchar', nullable: true })
+    profileImage: string;
 
-  @Column({ type: "boolean", default: false })
-  isVerified: boolean;
+  @Column({ type: 'boolean', default: false })
+    isVerified: boolean;
 
-  @OneToOne(() => LocalAuth)
-  @JoinColumn()
-  localAccount?: LocalAuth;
+  @OneToOne(() => LocalAuth, (localAuth) => localAuth.user, {
+    cascade: true,
+    onDelete: 'CASCADE',
+  })
+    localAccount?: LocalAuth;
 
-  @OneToOne(() => SocialAuth)
-  @JoinColumn()
-  socialAccount?: SocialAuth;
+  @OneToOne(() => SocialAuth, (socialAuth) => socialAuth.user, {
+    cascade: true,
+    onDelete: 'CASCADE',
+  })
+    socialAccount?: SocialAuth;
+
+  @OneToMany(() => Diary, (diary) => diary.user)
+    diaries?: Diary[];
 }

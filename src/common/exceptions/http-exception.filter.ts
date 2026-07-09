@@ -3,11 +3,14 @@ import {
   Catch,
   ExceptionFilter,
   HttpException,
-} from "@nestjs/common";
-import { Response } from "express";
+  Logger,
+} from '@nestjs/common';
+import { Response } from 'express';
 
 @Catch(HttpException)
 export class HttpErrorFilter implements ExceptionFilter {
+  private readonly logger = new Logger(HttpErrorFilter.name);
+
   catch(exception: HttpException, host: ArgumentsHost) {
     const response = host.switchToHttp().getResponse<Response>();
     const status = exception.getStatus();
@@ -18,11 +21,18 @@ export class HttpErrorFilter implements ExceptionFilter {
     
     if (typeof exceptionResponse === 'string') {
       message = exceptionResponse;
-      errorCode = "ERROR";
+      errorCode = 'ERROR';
     } else {
       const responseObj = exceptionResponse as any;
-      message = responseObj.message ?? "알 수 없는 서버 오류입니다.";
-      errorCode = responseObj.errorCode ?? "ERROR";
+      message = responseObj.message ?? '알 수 없는 서버 오류입니다.';
+      errorCode = responseObj.errorCode ?? 'ERROR';
+    }
+
+    // Log error for debugging (except in production for sensitive errors)
+    if (status >= 500) {
+      this.logger.error(`Server error: ${message}`, exception.stack);
+    } else if (status >= 400) {
+      this.logger.warn(`Client error: ${message}`);
     }
 
     response.status(status).json({
@@ -31,6 +41,7 @@ export class HttpErrorFilter implements ExceptionFilter {
       errorCode: errorCode,
       statusCode: status,
       data: null,
+      timestamp: new Date().toISOString(),
     });
   }
 }

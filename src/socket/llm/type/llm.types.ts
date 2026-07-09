@@ -57,12 +57,27 @@ export interface DiaryGenerationRequest {
 export interface DiaryGenerationResponse {
   todayDiary: string;
   advice: string;
-  // --- 💡 [수정] string -> Date ---
   date: Date;
-  emotionData: {
-    // 💡 [수정] LLM이 반환하는 타입 (video.service에서 변환됨)
-    emotion: string; // "sadness"
-    summary?: string;
-    weight?: number;
-  }[];
+  emotionData: LLMEmotionData[];
+}
+
+export interface LLMEmotionData {
+  emotion: string;
+  summary?: string;
+  weight?: number;
+  score?: number;
+  percentage?: number;
+  intensity?: number;
+  value?: number;
+  cause?: string;
+}
+
+export interface EmotionAnalysisResult {
+  analysis: string;
+  dominantEmotion: string;
+  potentialCause: string;
+}
+
+export interface CustomPromptVariables {
+  [key: string]: string | number | boolean;
 }

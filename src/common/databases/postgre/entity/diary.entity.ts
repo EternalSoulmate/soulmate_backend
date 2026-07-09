@@ -1,7 +1,7 @@
-import { Column, Entity, ManyToOne, PrimaryGeneratedColumn } from "typeorm";
-import { BaseEntity } from "./base.entity";
-import { User } from "./user.entity";
-import { IsNumber, IsString } from "class-validator";
+import { Column, Entity, ManyToOne, PrimaryGeneratedColumn, JoinColumn } from 'typeorm';
+import { BaseEntity } from './base.entity';
+import { User } from './user.entity';
+import { IsNumber, IsString } from 'class-validator';
 
 export enum EmotionType {
   HAPPINESS = 1,
@@ -15,50 +15,53 @@ export enum EmotionType {
 
 export class EmotionData {
   @IsNumber()
-  @Column()
-  emotion: EmotionType;
+    emotion: EmotionType;
 
   @IsString()
-  @Column()
-  summary: string;
+    summary: string;
 
   @IsString()
-  @Column()
-  cause: string;
+    cause: string;
 }
 @Entity()
 export class Diary extends BaseEntity {
   @PrimaryGeneratedColumn()
-  id: number;
+    id: number;
 
   @Column()
-  date: Date;
+    date: Date;
 
-  @Column("json")
-  emotionData: EmotionData[];
+  @Column('json')
+    emotionData: EmotionData[];
 
   @Column()
-  todayDiary: string;
-  
+    todayDiary: string;
+
   @Column()
-  advice:string;
+    advice: string;
 
   @Column({ default: false })
-  isScrap: boolean;
+    isScrap: boolean;
 
   @Column({ default: true })
-  isPublic: boolean;
+    isPublic: boolean;
 
   @Column({ nullable: true })
-  singURL: string;
+    singURL: string;
 
   @Column({ nullable: true })
-  image: string;
-  
-  @Column({ nullable: true })
-  beforeId: number;
+    image: string;
 
-  @ManyToOne(() => User)
-  user: User;
+  @Column({ nullable: true })
+    beforeId: number;
+
+  @Column({ name: 'userId' })
+    userId: string;
+
+  @ManyToOne(() => User, (user) => user.diaries, {
+    onDelete: 'CASCADE',
+  })
+  @JoinColumn({ name: 'userId' })
+    user: User;
 
 }

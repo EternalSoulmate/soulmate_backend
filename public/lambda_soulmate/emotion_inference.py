@@ -4,7 +4,8 @@ import cv2
 import os
 import onnxruntime
 from PIL import Image
-from typing import List, Dict, Any, Tuple
+from typing import List, Dict, Tuple, Optional
+import threading
 # SCRFD 모듈을 직접 임포트합니다.
 from scrfd import SCRFD as ExternalSCRFD, Threshold
 
@@ -28,10 +29,11 @@ STD = np.array([0.229, 0.224, 0.225], dtype=np.float32)
 class EmotionInferenceProcessor:
 
     # 클래스 전역 변수를 ONNX 세션 및 탐지기로 대체
-    _emotion_session = None
-    _emotion_input_name = None
-    _scrfd_detector = None
-    _scrfd_threshold = None
+    _emotion_session: Optional[onnxruntime.InferenceSession] = None
+    _emotion_input_name: Optional[str] = None
+    _scrfd_detector: Optional[ExternalSCRFD] = None
+    _scrfd_threshold: Optional[Threshold] = None
+    _lock = threading.Lock()  # 스레드 안전성을 위한 락
     
     def __init__(self, emotion_model_path: str, scrfd_model_path: str, conf_thres: float = 0.5):
         self.emotion_model_path = emotion_model_path
@@ -80,8 +82,8 @@ class EmotionInferenceProcessor:
         
     def _detect_face_and_extract(self, frame: np.ndarray) -> List[Tuple[np.ndarray, List[int]]]:
         """SCRFD를 사용하여 얼굴을 감지하고, 감정 추론에 필요한 추출된 얼굴과 좌표를 반환합니다."""
-        if self._scrfd_detector is None:
-            print("❌ SCRFD detector is not initialized.")
+        if self._scrfd_detector is None or self._scrfd_threshold is None:
+            print("❌ SCRFD detector or threshold is not initialized.")
             return []
 
         # 1. BGR (OpenCV) -> RGB (NumPy) 변환 및 PIL 객체로 변환 (SCRFD 모듈 요구 사항)
@@ -136,12 +138,12 @@ class EmotionInferenceProcessor:
 
         return extracted_results
 
-    def _get_top_emotions(self, probabilities: np.ndarray) -> tuple[str, List[Dict[str, Any]]]:
+    def _get_top_emotions(self, probabilities: np.ndarray) -> Tuple[str, List[Dict[str, float]]]:
         """Softmax 확률 중 가장 높은 3가지 감정을 EmotionScore[] 형태로 반환합니다."""
         
         probabilities = probabilities[0] 
         sorted_indices = np.argsort(probabilities)[::-1]
-        emotions_list: List[Dict[str, Any]] = []
+        emotions_list: List[Dict[str, float]] = []
 
         for i in sorted_indices[:3]:
             emotion_name = EMOTION_LABELS[i]
@@ -156,11 +158,11 @@ class EmotionInferenceProcessor:
         return dominant_emotion, emotions_list
         
 
-    def process_frame(self, frame: np.ndarray) -> tuple[str, List[Dict[str, Any]]]:
+    def process_frame(self, frame: np.ndarray) -> Tuple[str, List[Dict[str, float]]]:
         """단일 프레임 추론 후 (가장 우세한 감정, 감정 목록) 튜플을 반환합니다."""
         
-        if self._emotion_session is None or self._scrfd_detector is None:
-            print("❌ Emotion session or SCRFD detector is not initialized in process_frame.")
+        if self._emotion_session is None or self._emotion_input_name is None or self._scrfd_detector is None:
+            print("❌ Emotion session, input name, or SCRFD detector is not initialized in process_frame.")
             return 'error', [{'type': 'model_error', 'score': 1.0}]
 
         # 얼굴 감지 및 추출 [(RGB image, [x, y, w, h]), ...]

@@ -1,4 +1,4 @@
-import { createParamDecorator, ExecutionContext } from "@nestjs/common";
+import { createParamDecorator, ExecutionContext } from '@nestjs/common';
 
 export const GetUser = createParamDecorator(
   (data: string | undefined, context: ExecutionContext) => {
@@ -9,5 +9,5 @@ export const GetUser = createParamDecorator(
     }
 
     return request.user?.[data];
-  }
+  },
 );

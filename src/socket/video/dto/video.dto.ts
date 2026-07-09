@@ -4,127 +4,139 @@ import { VideoStreamStatus, VideoQuality, VideoStreamConfig } from '../type/vide
 
 export class VideoQualityDto {
   @IsNumber()
-  width: number;
+    width: number;
 
   @IsNumber()
-  height: number;
+    height: number;
 
   @IsNumber()
-  frameRate: number;
+    frameRate: number;
 
   @IsNumber()
-  bitrate: number;
+    bitrate: number;
 }
 
 export class AudioFrameDto {
   @IsString()
-  sessionId: string;
+    sessionId: string;
 
   @IsString()
-  frameId: string;
+    frameId: string;
 
   @IsNumber()
-  timestamp: number;
+    timestamp: number;
 
   @IsString()
-  audioData: string; // base64 encoded audio
+    audioData: string; // base64 encoded audio
 
   @IsNumber()
-  sequenceNumber: number;
+    sequenceNumber: number;
 
   @IsString()
   @IsOptional()
-  format?: string = 'webm'; // webm, mp3, wav 등
+    format?: string = 'webm'; // webm, mp3, wav 등
 }
 
 export class StartVideoStreamDto {
   @IsString()
-  sessionId: string;
+    sessionId: string;
 
   @IsString()
-  userId: string;
+    userId: string;
 
   @ValidateNested()
   @Type(() => VideoQualityDto)
-  quality: VideoQualityDto;
+    quality: VideoQualityDto;
 
   @IsBoolean()
   @IsOptional()
-  enableAudio?: boolean = true;
+    enableAudio?: boolean = true;
 
   @IsBoolean()
   @IsOptional()
-  recordingEnabled?: boolean = false;
+    recordingEnabled?: boolean = false;
 
   @IsBoolean()
   @IsOptional()
-  aiProcessingEnabled?: boolean = true;
+    aiProcessingEnabled?: boolean = true;
 
   @IsNumber()
   @IsOptional()
-  maxDuration?: number;
+    maxDuration?: number;
 }
 
 export class VideoFrameDto {
   @IsString()
-  sessionId: string;
+    sessionId: string;
 
   @IsString()
-  frameId: string;
+    frameId: string;
 
   @IsNumber()
-  timestamp: number;
+    timestamp: number;
 
   @IsString()
-  frameData: string; // base64 encoded
+    frameData: string; // base64 encoded
 
   @IsNumber()
-  sequenceNumber: number;
+    sequenceNumber: number;
+
+  @IsString()
+  @IsOptional()
+    fileHash?: string; // SHA-256 hash for integrity verification
+
+  @IsString()
+  @IsOptional()
+    signature?: string; // HMAC signature for authentication
+
+  @IsString()
+  @IsOptional()
+    nonce?: string; // Nonce for replay attack prevention
 }
 
 export class VideoStreamStatusDto {
   @IsString()
-  sessionId: string;
+    sessionId: string;
 
   @IsEnum(VideoStreamStatus)
-  status: VideoStreamStatus;
+    status: VideoStreamStatus;
 
   @IsNumber()
-  timestamp: number;
+    timestamp: number;
 
   @IsString()
   @IsOptional()
-  message?: string;
+    message?: string;
 }
 
 export class StartAudioStreamDto {
   @IsString()
-  sessionId: string;
+    sessionId: string;
 
   @IsString()
-  userId: string;
+    userId: string;
 
   @IsString()
   @IsOptional()
-  format?: string = 'webm';
+    format?: string = 'webm';
 
   @IsNumber()
   @IsOptional()
-  sampleRate?: number = 44100;
+    sampleRate?: number = 44100;
 
   @IsNumber()
   @IsOptional()
-  channels?: number = 1; // mono
+    channels?: number = 1; // mono
 }
 
 export class StopVideoStreamDto {
   @IsString()
-  sessionId: string;
+    sessionId: string;
 
   @IsString()
-  userId: string;
+    userId: string;
 
   @IsString()
   @IsOptional()
-  reason?: string;
+    reason?: string;
 }

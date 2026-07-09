@@ -1,8 +1,8 @@
 # utils.py
 import json
-from typing import Dict, Any
+from typing import Dict, Optional, Union
 
-def parse_event(event: Dict[str, Any]) -> str:
+def parse_event(event: Dict[str, Union[str, Dict[str, str]]]) -> str:
     """
     API Gateway / Lambda 직접 호출 이벤트를 파싱하여 videoUrl을 반환합니다.
     """
@@ -25,7 +25,7 @@ def parse_event(event: Dict[str, Any]) -> str:
     
     return video_s3_url
 
-def format_response(status_code: int, body_dict: Dict[str, Any]) -> Dict[str, Any]:
+def format_response(status_code: int, body_dict: Dict[str, Union[str, int, float]]) -> Dict[str, Union[int, str]]:
     """
     API Gateway에 맞는 표준 응답을 생성합니다.
     """

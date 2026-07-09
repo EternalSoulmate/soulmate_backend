@@ -1,5 +1,5 @@
 export class EmotionSummaryDto {
-  emotion: number; // EmotionType enum
+  emotion: number;
   summary: string;
   cause: string;
 }
@@ -11,13 +11,15 @@ export class DiaryGenerationResponseDto {
   timestamp: string;
 }
 
-export class LLMResponseDto {
+interface LLMUsageData {
+  promptTokens: number;
+  completionTokens: number;
+  totalTokens: number;
+}
+
+export class LLMResponseDto<T = unknown> {
   success: boolean;
-  data?: any;
+  data?: T;
   error?: string;
-  usage?: {
-    promptTokens: number;
-    completionTokens: number;
-    totalTokens: number;
-  };
+  usage?: LLMUsageData;
 }

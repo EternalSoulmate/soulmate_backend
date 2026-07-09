@@ -1,25 +1,30 @@
-import { Module } from "@nestjs/common";
-import { BullModule } from "@nestjs/bull";
-import { DatabaseModule } from "./common/databases/database.module";
-import { FiltersModule } from "./common/filters/filters.module";
-import { AuthModule } from "./auth/auth.module";
-import { AppController } from "./app.controller";
-import { AppService } from "./app.service";
-import { EmotionModule } from "./emotion/emotion.module";
-import { UsersModule } from "./users/users.module";
-import { DiariesModule } from "./diaries/diaries.module";
-import { EmailModule } from "./common/email/email.module";
-import emailConfig from "./common/email/email.config";
-import { ConfigModule } from "@nestjs/config";
-import { VideoSocketModule } from "./socket/video/video.module";
-import { LlmModule } from "./socket/llm/llm.module";
-import { EventEmitterModule } from "@nestjs/event-emitter";
+import { Module } from '@nestjs/common';
+import { HealthController } from './common/health/health.controller';
+import { BullModule } from '@nestjs/bull';
+import { DatabaseModule } from './common/databases/database.module';
+import { FiltersModule } from './common/filters/filters.module';
+import { AuthModule } from './auth/auth.module';
+import { AppController } from './app.controller';
+import { AppService } from './app.service';
+import { EmotionModule } from './emotion/emotion.module';
+import { UsersModule } from './users/users.module';
+import { DiariesModule } from './diaries/diaries.module';
+import { EmailModule } from './common/email/email.module';
+import emailConfig from './common/email/email.config';
+import { ConfigModule } from '@nestjs/config';
+import { VideoSocketModule } from './socket/video/video.module';
+import { LlmModule } from './socket/llm/llm.module';
+import { EventEmitterModule } from '@nestjs/event-emitter';
+import envConfig from './common/config/env.config';
+import { SecurityModule } from './common/security/security.module';
+import { RedisConnection } from './common/databases/redis/redisConnect';
 
 @Module({
   imports: [
     EventEmitterModule.forRoot(),
     ConfigModule.forRoot({
-      load: [emailConfig],
+      load: [emailConfig, envConfig],
+      isGlobal: true,
     }),
     BullModule.forRoot({
       redis: {
@@ -37,8 +42,9 @@ import { EventEmitterModule } from "@nestjs/event-emitter";
     EmotionModule,
     VideoSocketModule,
     LlmModule,
+    SecurityModule,
   ],
-  controllers: [AppController],
-  providers: [AppService],
+  controllers: [AppController, HealthController],
+  providers: [AppService, RedisConnection],
 })
 export class AppModule {}

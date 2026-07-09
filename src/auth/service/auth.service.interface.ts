@@ -1,5 +1,5 @@
-import { LoginDto, TokenInfo } from "../dto/login.dto";
-import { VerifyTokenPayload } from "../dto/verifyTocken.dto";
+import { LoginDto, TokenInfo } from '../dto/login.dto';
+import { VerifyTokenPayload } from '../dto/verifyTocken.dto';
 
 export interface IAuthService {
   login(loginDto: LoginDto): Promise<TokenInfo>;
