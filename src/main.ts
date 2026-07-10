@@ -12,6 +12,7 @@ import { createBullBoard } from '@bull-board/api';
 import { BullAdapter } from '@bull-board/api/bullAdapter';
 import { ExpressAdapter } from '@bull-board/express';
 import { getQueueToken } from '@nestjs/bull';
+import { getIntEnv } from './common/config/env.util';
 
 process.env.TZ = process.env.TZ || 'Asia/Seoul';
 
@@ -98,7 +99,7 @@ async function bootstrap() {
     app.use('/queues', serverAdapter.getRouter());
   }
 
-  const port = process.env.PORT ? parseInt(process.env.PORT) : 3000;
+  const port = getIntEnv('PORT', 3000);
   const server = await app.listen(port, '0.0.0.0');
 
   // Graceful shutdown

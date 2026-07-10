@@ -8,46 +8,51 @@ import {
   Patch,
   UseInterceptors,
   UploadedFile,
-} from "@nestjs/common";
-import { User } from "../common/databases/postgre/entity/user.entity";
-import { UsersService } from "./users.service";
-import { GetUser } from "../common/decorators/user.decorator";
-import { Body } from "@nestjs/common";
+  NotFoundException,
+} from '@nestjs/common';
+import { User } from '../common/databases/postgre/entity/user.entity';
+import { UsersService } from './users.service';
+import { GetUser } from '../common/decorators/user.decorator';
+import { Body } from '@nestjs/common';
 import {
   CreateSocialUserReqDto,
   CreateLocalUserReqDto,
   CreateUserResDto,
-} from "./dto/createUser";
+} from './dto/createUser';
 import {
   EmailVerificationResDto,
   SendEmailVerificationCodeResDto,
-} from "./dto/emailAvailable";
-import { AuthGuard } from "../auth/common/auth.guard";
-import { UpdateUserReqDto, UpdateUserResDto, ChangePasswordReqDto, ChangePasswordResDto, RequestPasswordResetReqDto, RequestPasswordResetResDto, ResetPasswordReqDto, ResetPasswordResDto } from "./dto/updateUser";
-import { DeleteUserResDto } from "./dto/deleteUser";
-import { RestoreUserReqDto, RestoreUserResDto } from "./dto/restoreUser";
-import { FileInterceptor } from "@nestjs/platform-express";
+} from './dto/emailAvailable';
+import { AuthGuard } from '../auth/common/auth.guard';
+import { UpdateUserReqDto, UpdateUserResDto, ChangePasswordReqDto, ChangePasswordResDto, RequestPasswordResetReqDto, RequestPasswordResetResDto, ResetPasswordReqDto, ResetPasswordResDto } from './dto/updateUser';
+import { DeleteUserResDto } from './dto/deleteUser';
+import { RestoreUserReqDto, RestoreUserResDto } from './dto/restoreUser';
+import { FileInterceptor } from '@nestjs/platform-express';
 
-@Controller("users")
+@Controller('users')
 export class UsersController {
   constructor(private readonly usersService: UsersService) {}
 
   @UseGuards(AuthGuard)
   @Get()
-  async findOne(@GetUser("id") userId: string): Promise<User> {
-    return this.usersService.findUserById(userId);
+  async findOne(@GetUser('id') userId: string): Promise<User> {
+    const user = await this.usersService.findUserById(userId);
+    if (!user) {
+      throw new NotFoundException('User not found');
+    }
+    return user;
   }
 
-  @Get("email")
+  @Get('email')
   async sendEmailVerificationCode(
-    @Query("email") email: string,
+    @Query('email') email: string,
   ): Promise<SendEmailVerificationCodeResDto> {
     return this.usersService.sendEmailVerificationCode(email);
   }
 
-  @Post("local")
+  @Post('local')
   @UseInterceptors(
-    FileInterceptor("profileImage", {
+    FileInterceptor('profileImage', {
       limits: {
         fileSize: 5 * 1024 * 1024, // 5MB
       },
@@ -61,16 +66,16 @@ export class UsersController {
   )
   async createLocalUser(
     @Body() user: CreateLocalUserReqDto,
-    @UploadedFile() profileImage: Express.Multer.File,
+      @UploadedFile() profileImage: Express.Multer.File,
   ): Promise<CreateUserResDto> {
     return this.usersService.createUser(user, profileImage, {
       password: user.password,
     });
   }
 
-  @Post("social")
+  @Post('social')
   @UseInterceptors(
-    FileInterceptor("profileImage", {
+    FileInterceptor('profileImage', {
       limits: {
         fileSize: 5 * 1024 * 1024, // 5MB
       },
@@ -84,18 +89,18 @@ export class UsersController {
   )
   async createSocialUser(
     @Body() user: CreateSocialUserReqDto,
-    @UploadedFile() profileImage: Express.Multer.File,
+      @UploadedFile() profileImage: Express.Multer.File,
   ): Promise<CreateUserResDto> {
-    return this.usersService.createUser(user, profileImage, null, {
+    return this.usersService.createUser(user, profileImage, undefined, {
       provider: user.provider,
       socialId: user.socialId,
     });
   }
 
-  @Post("email")
+  @Post('email')
   async verifyEmailVerificationCode(
-    @Query("email") email: string,
-    @Query("verificationCode") verificationCode: string,
+    @Query('email') email: string,
+      @Query('verificationCode') verificationCode: string,
   ): Promise<EmailVerificationResDto> {
     return this.usersService.verifyEmailVerificationCode(
       email,
@@ -106,17 +111,17 @@ export class UsersController {
   @UseGuards(AuthGuard)
   @Patch()
   async updateUser(
-    @GetUser("id") userId: string,
-    @Body() updateUser: UpdateUserReqDto,
+    @GetUser('id') userId: string,
+      @Body() updateUser: UpdateUserReqDto,
   ): Promise<UpdateUserResDto> {
     return this.usersService.updateUser(userId, updateUser);
   }
 
   @UseGuards(AuthGuard)
-  @Post("change-password")
+  @Post('change-password')
   async changePassword(
-    @GetUser("id") userId: string,
-    @Body() changePasswordDto: ChangePasswordReqDto,
+    @GetUser('id') userId: string,
+      @Body() changePasswordDto: ChangePasswordReqDto,
   ): Promise<ChangePasswordResDto> {
     return this.usersService.changePassword(
       userId,
@@ -125,14 +130,14 @@ export class UsersController {
     );
   }
 
-  @Post("request-password-reset")
+  @Post('request-password-reset')
   async requestPasswordReset(
     @Body() requestResetDto: RequestPasswordResetReqDto,
   ): Promise<RequestPasswordResetResDto> {
     return this.usersService.requestPasswordReset(requestResetDto.email);
   }
 
-  @Post("reset-password")
+  @Post('reset-password')
   async resetPassword(
     @Body() resetPasswordDto: ResetPasswordReqDto,
   ): Promise<ResetPasswordResDto> {
@@ -142,7 +147,7 @@ export class UsersController {
     );
   }
 
-  @Patch("restore")
+  @Patch('restore')
   async restoreUser(
     @Body() restoreUser: RestoreUserReqDto,
   ): Promise<RestoreUserResDto> {
@@ -154,7 +159,7 @@ export class UsersController {
   @UseGuards(AuthGuard)
   @Delete()
   async softDeleteUser(
-    @GetUser("id") userId: string,
+    @GetUser('id') userId: string,
   ): Promise<DeleteUserResDto> {
     return this.usersService.softDeleteUser(userId);
   }

@@ -5,9 +5,9 @@ export class CreateEmotionDto {
   @IsString()
   @IsNotEmpty()
   @IsEnum(EmotionType)
-    emotionType: EmotionType;
+    emotionType!: EmotionType;
 
   @IsString()
   @IsNotEmpty()
-    imageUrl: string;
+    imageUrl!: string;
 }

@@ -7,14 +7,14 @@ import {
 
 export abstract class BaseEntity {
   @CreateDateColumn({ type: 'timestamp' })
-    createdAt: Date;
+    createdAt!: Date;
 
   @UpdateDateColumn({ type: 'timestamp' })
-    updatedAt: Date;
+    updatedAt!: Date;
 
   @DeleteDateColumn({ type: 'timestamp', nullable: true })
-    deletedAt: Date;
+    deletedAt!: Date | null;
 
-  @Column({ nullable: true })
-    deleteReason: string;
+  @Column({ type: 'varchar', nullable: true })
+    deleteReason!: string | null;
 }

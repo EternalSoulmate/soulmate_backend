@@ -11,10 +11,14 @@ export class EmailService implements OnModuleInit, OnModuleDestroy {
 
   private emailConfig: EmailConfig;
 
-  private transporter: nodemailer.Transporter;
+  private transporter!: nodemailer.Transporter;
 
   constructor(private readonly configService: ConfigService) {
-    this.emailConfig = this.configService.get<EmailConfig>('EMAIL');
+    const emailConfig = this.configService.get<EmailConfig>('EMAIL');
+    if (!emailConfig) {
+      throw new Error('Missing EMAIL configuration');
+    }
+    this.emailConfig = emailConfig;
   }
 
   async onModuleInit(): Promise<void> {

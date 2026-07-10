@@ -11,7 +11,11 @@ export class VideoS3Service {
   constructor(
     @Inject(S3Connection) private readonly s3Connection: S3Connection,
   ) {
-    this.bucketName = process.env.S3_BUCKET_NAME;
+    const bucketName = process.env.S3_BUCKET_NAME;
+    if (!bucketName) {
+      throw new Error('Missing required environment variable: S3_BUCKET_NAME');
+    }
+    this.bucketName = bucketName;
   }
 
   private get s3Client(): S3Client {

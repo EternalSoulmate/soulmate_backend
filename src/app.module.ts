@@ -18,6 +18,7 @@ import { EventEmitterModule } from '@nestjs/event-emitter';
 import envConfig from './common/config/env.config';
 import { SecurityModule } from './common/security/security.module';
 import { RedisConnection } from './common/databases/redis/redisConnect';
+import { getIntEnv } from './common/config/env.util';
 
 @Module({
   imports: [
@@ -29,7 +30,7 @@ import { RedisConnection } from './common/databases/redis/redisConnect';
     BullModule.forRoot({
       redis: {
         host: process.env.REDIS_HOST || 'localhost',
-        port: parseInt(process.env.REDIS_PORT) || 6379,
+        port: getIntEnv('REDIS_PORT', 6379),
         password: process.env.REDIS_PASSWORD,
       },
     }),

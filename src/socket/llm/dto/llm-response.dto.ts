@@ -1,14 +1,19 @@
 export class EmotionSummaryDto {
-  emotion: number;
-  summary: string;
-  cause: string;
+  emotion!: number;
+
+  summary!: string;
+
+  cause!: string;
 }
 
 export class DiaryGenerationResponseDto {
-  todayDiary: string;
-  advice: string;
-  emotionSummary: EmotionSummaryDto[];
-  timestamp: string;
+  todayDiary!: string;
+
+  advice!: string;
+
+  emotionSummary!: EmotionSummaryDto[];
+
+  timestamp!: string;
 }
 
 interface LLMUsageData {
@@ -18,8 +23,11 @@ interface LLMUsageData {
 }
 
 export class LLMResponseDto<T = unknown> {
-  success: boolean;
+  success!: boolean;
+
   data?: T;
+
   error?: string;
+
   usage?: LLMUsageData;
 }

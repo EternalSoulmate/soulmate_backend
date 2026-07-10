@@ -10,8 +10,11 @@ export class AuthRepository implements IAuthRepository {
     @InjectRepository(User) private userRepository: Repository<User>,
   ) {}
 
-  async findUserbyEmail(email: string): Promise<User> {
-    return this.userRepository.findOne({ where: { email } });
+  async findUserbyEmail(email: string): Promise<User | null> {
+    return this.userRepository.findOne({
+      where: { email },
+      relations: { localAccount: true },
+    });
   }
 
   async saveRefreshToken(userId: string, refreshToken: string): Promise<void> {

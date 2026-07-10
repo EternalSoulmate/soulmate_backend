@@ -2,6 +2,7 @@ import { DataSource } from 'typeorm';
 import { TypeOrmModuleOptions } from '@nestjs/typeorm';
 import { DatabaseConnection } from '../database.interface';
 import { Logger } from '@nestjs/common';
+import { getIntEnv } from '../../config/env.util';
 
 type PostgresConfig = TypeOrmModuleOptions & {
   type: 'postgres';
@@ -10,32 +11,33 @@ type PostgresConfig = TypeOrmModuleOptions & {
 const dbConfig: PostgresConfig = {
   type: 'postgres',
   host: process.env.DB_HOST,
-  port: Number(process.env.DB_PORT),
+  port: getIntEnv('DB_PORT', 5432),
   username: process.env.DB_USERNAME,
   password: process.env.DB_PASSWORD,
   database: process.env.DB_NAME,
   entities: [`${__dirname}/../../**/*.entity{.ts,.js}`],
   synchronize: process.env.NODE_ENV !== 'production',
   // Connection pool settings for production
-  poolSize: Number(process.env.DB_POOL_SIZE) || 20,
+  poolSize: getIntEnv('DB_POOL_SIZE', 20),
   extra: {
-    max: Number(process.env.DB_POOL_MAX) || 50,
-    min: Number(process.env.DB_POOL_MIN) || 5,
-    idleTimeoutMillis: Number(process.env.DB_IDLE_TIMEOUT) || 30000,
-    connectionTimeoutMillis: Number(process.env.DB_CONNECTION_TIMEOUT) || 10000,
+    max: getIntEnv('DB_POOL_MAX', 50),
+    min: getIntEnv('DB_POOL_MIN', 5),
+    idleTimeoutMillis: getIntEnv('DB_IDLE_TIMEOUT', 30000),
+    connectionTimeoutMillis: getIntEnv('DB_CONNECTION_TIMEOUT', 10000),
   },
   logging: process.env.NODE_ENV === 'development',
 };
 
 export class PostgresConnection implements DatabaseConnection<DataSource> {
-  private connection: DataSource;
+  private connection!: DataSource;
 
   private readonly config: PostgresConfig;
 
   private readonly logger = new Logger(PostgresConnection.name);
 
-  private readonly maxRetries = Number(process.env.DB_MAX_RETRIES) || 5;
-  private readonly retryDelay = Number(process.env.DB_RETRY_DELAY_MS) || 2000;
+  private readonly maxRetries = getIntEnv('DB_MAX_RETRIES', 5);
+
+  private readonly retryDelay = getIntEnv('DB_RETRY_DELAY_MS', 2000);
 
   constructor() {
     this.config = { ...dbConfig };

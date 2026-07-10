@@ -11,7 +11,7 @@ export class LoginDto {
   @IsNotEmpty()
   @IsString()
   @IsIn(['kakao', 'google', 'apple', 'email'])
-    provider: TokenProvider;
+    provider!: TokenProvider;
 
   @ApiProperty({
     description: '소셜 로그인 인증 코드 (소셜 로그인인 경우)',
@@ -48,7 +48,7 @@ export class TokenInfo {
   })
   @IsNotEmpty()
   @IsString()
-    accessToken: string;
+    accessToken!: string;
   
   @ApiProperty({
     description: 'JWT 리프레시 토큰',
@@ -56,7 +56,7 @@ export class TokenInfo {
   })
   @IsNotEmpty()
   @IsString()
-    refreshToken: string;
+    refreshToken!: string;
 
   @ApiProperty({
     description: '프로바이더 타입',
@@ -64,5 +64,5 @@ export class TokenInfo {
   })
   @IsNotEmpty()
   @IsString()
-    tokenProvider: TokenProvider;
+    tokenProvider!: TokenProvider;
 } 

@@ -14,7 +14,7 @@ export class DiaryPrompts {
    */
   static getDiaryGenerationPrompt(
     emotionData: { type: string; score: number }[],
-    conversationTranscript: string,
+    conversationTranscript: string = '',
   ): string {
     const emotionSummary = emotionData
       .map((e) => `${e.type}: ${(e.score * 100).toFixed(0)}%`)

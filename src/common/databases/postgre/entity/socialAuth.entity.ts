@@ -17,20 +17,20 @@ export enum Provider {
 @Entity('socialAuth')
 export class SocialAuth extends BaseEntity {
   @PrimaryGeneratedColumn()
-    id: number;
+    id!: number;
 
   @Column({ type: 'varchar' })
-    socialId: string;
+    socialId!: string;
 
   @Column({ type: 'varchar' })
-    provider: Provider;
+    provider!: Provider;
 
   @Column({ name: 'userId' })
-    userId: string;
+    userId!: string;
 
   @OneToOne(() => User, (user) => user.socialAccount, {
     onDelete: 'CASCADE',
   })
   @JoinColumn({ name: 'userId' })
-    user: User;
+    user!: User;
 }

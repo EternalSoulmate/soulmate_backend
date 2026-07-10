@@ -40,6 +40,9 @@ export class AuthAppleService implements ISocialAuthService {
   }
 
   private generateAppleClientSecret(): string {
+    if (!process.env.APPLE_PRIVATE_KEY) {
+      throw new Error('Missing required environment variable: APPLE_PRIVATE_KEY');
+    }
     const privateKey = process.env.APPLE_PRIVATE_KEY.replace(/\\n/g, '\n');
     const teamId = process.env.APPLE_TEAM_ID;
     const clientId = process.env.APPLE_CLIENT_ID;

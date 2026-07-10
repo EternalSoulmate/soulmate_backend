@@ -26,11 +26,10 @@ export class UserSeeding {
       const user: CreateUserReqDto = {
         email: faker.internet.email(),
         name: faker.person.fullName(),
-        isVerified: false,
       };
 
       try {
-        await this.userService.createUser(user, null, {
+        await this.userService.createUser(user, undefined, {
           password: faker.internet.password({
             length: 10,
             memorable: true,

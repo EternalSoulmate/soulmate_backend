@@ -17,24 +17,24 @@ export class CreateDiaryDto {
 
   @IsString()
   @IsNotEmpty()
-    todayDiary: string;
+    todayDiary!: string;
     
   // --- 💡 [수정] string -> Date ---
   @IsDate() // 1. IsDate로 변경
   @Type(() => Date) // 2. JSON 직렬화된 문자열을 Date 객체로 변환
   @IsNotEmpty()
-    date: Date;  // 3. Date 타입으로 변경
+    date!: Date;  // 3. Date 타입으로 변경
   // --- [수정 끝] ---
 
   @IsString()
   @IsNotEmpty()
-    advice: string;
+    advice!: string;
 
   @IsArray()
   @ValidateNested({ each: true })
   @Type(() => EmotionData)
   @IsNotEmpty()
-    emotionData: EmotionData[];
+    emotionData!: EmotionData[];
   
   @IsBoolean()
   @IsOptional()
@@ -46,29 +46,29 @@ export class CreateDiaryDto {
 
   @IsString()
   @IsOptional()
-    image: string;
+    image?: string;
 
   @IsString()
   @IsOptional()
-    singURL: string;
+    singURL?: string;
 
   @IsNumber()
   @IsOptional()
-    beforeId: number;
+    beforeId?: number;
 }
 
 export class CreateDiaryResponseDto {
-  id: string;
+  id!: string;
 
-  summary: string;
+  summary!: string;
 
-  content: string;
+  content!: string;
 
-  image: string;
+  image!: string;
 
-  singURL: string;
+  singURL!: string;
 
-  isScrap: boolean;
+  isScrap!: boolean;
 
-  isPublic: boolean;
+  isPublic!: boolean;
 }

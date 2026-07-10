@@ -6,7 +6,7 @@ export class EmailVerificationResDto extends BaseResDto<boolean> {
     description: '이메일 인증 성공 여부',
     example: true,
   })
-    data: boolean;
+    data!: boolean;
 }
 
 export class SendEmailVerificationCodeResDto extends BaseResDto<boolean> {
@@ -14,5 +14,5 @@ export class SendEmailVerificationCodeResDto extends BaseResDto<boolean> {
     description: '이메일 인증 코드 전송 성공 여부',
     example: true,
   })
-    data: boolean;
+    data!: boolean;
 }

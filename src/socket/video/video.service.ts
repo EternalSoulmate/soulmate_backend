@@ -39,6 +39,7 @@ import { DiaryGenerationResponse } from '../llm/type/llm.types';
 import { CryptoService } from '../../common/security/crypto.service';
 import { ConfigService } from '@nestjs/config';
 import { EventEmitter2 } from '@nestjs/event-emitter';
+import { getIntEnv } from '../../common/config/env.util';
 
 // --- ↓↓↓ [추가] LLM 문자열 -> DB Enum(숫자) 변환 맵 ↓↓↓ ---
 const emotionStringToEnumMap: { [key: string]: EmotionType } = {
@@ -69,7 +70,7 @@ export class VideoService implements OnModuleInit, OnModuleDestroy {
 
   private sessionDiaries = new Map<string, DiaryGenerationResponse>();
 
-  private speechClient: SpeechClient;
+  private speechClient!: SpeechClient;
 
   private AI_API_GATEWAY_URL: string;
 
@@ -83,19 +84,19 @@ export class VideoService implements OnModuleInit, OnModuleDestroy {
 
   private readonly RETRY_DELAY_MS = 1000;
 
-  private readonly MAX_CONCURRENT_SESSIONS = Number(process.env.MAX_CONCURRENT_SESSIONS) || 50;
+  private readonly MAX_CONCURRENT_SESSIONS = getIntEnv('MAX_CONCURRENT_SESSIONS', 50);
 
-  private readonly MAX_REQUESTS_PER_SECOND = Number(process.env.MAX_REQUESTS_PER_SECOND) || 500;
+  private readonly MAX_REQUESTS_PER_SECOND = getIntEnv('MAX_REQUESTS_PER_SECOND', 500);
 
   private readonly sessionRequestResetInterval = new Map<string, NodeJS.Timeout>();
 
   private sessionMemoryUsage = new Map<string, number>();
 
-  private readonly MAX_SESSION_MEMORY_MB = Number(process.env.MAX_SESSION_MEMORY_MB) || 100;
+  private readonly MAX_SESSION_MEMORY_MB = getIntEnv('MAX_SESSION_MEMORY_MB', 100);
 
   private waitingQueue: WaitingQueueItem[] = [];
 
-  private readonly MAX_QUEUE_SIZE = Number(process.env.MAX_QUEUE_SIZE) || 20;
+  private readonly MAX_QUEUE_SIZE = getIntEnv('MAX_QUEUE_SIZE', 20);
 
   private queueProcessing = false;
 
@@ -105,10 +106,19 @@ export class VideoService implements OnModuleInit, OnModuleDestroy {
 
   // Adaptive segment size tracking
   private sessionNetworkLatency = new Map<string, number[]>(); // Track recent latencies
+
   private sessionSegmentIntervals = new Map<string, NodeJS.Timeout>();
-  private readonly MIN_SEGMENT_INTERVAL_MS = Number(process.env.MIN_SEGMENT_INTERVAL_MS) || 1000; // 1 second
-  private readonly MAX_SEGMENT_INTERVAL_MS = Number(process.env.MAX_SEGMENT_INTERVAL_MS) || 10000; // 10 seconds
-  private readonly DEFAULT_SEGMENT_INTERVAL_MS = Number(process.env.VIDEO_SEGMENT_UPLOAD_INTERVAL_MS) || 5000;
+
+  // 같은 세션에 대해 세그먼트 업로드가 여러 트리거(interval, disconnect, force cleanup 등)에서
+  // 동시에 실행되는 것을 막기 위한 in-flight 플래그
+  private segmentUploadInFlight = new Set<string>();
+
+  private readonly MIN_SEGMENT_INTERVAL_MS = getIntEnv('MIN_SEGMENT_INTERVAL_MS', 1000); // 1 second
+
+  private readonly MAX_SEGMENT_INTERVAL_MS = getIntEnv('MAX_SEGMENT_INTERVAL_MS', 10000); // 10 seconds
+
+  private readonly DEFAULT_SEGMENT_INTERVAL_MS = getIntEnv('VIDEO_SEGMENT_UPLOAD_INTERVAL_MS', 5000);
+
   private readonly LATENCY_SAMPLE_SIZE = 10; // Number of samples to consider
 
   constructor(
@@ -166,9 +176,6 @@ export class VideoService implements OnModuleInit, OnModuleDestroy {
   }
 
   private initializeDiskBuffer(): void {
-    const fs = require('fs');
-    const path = require('path');
-    
     try {
       if (!fs.existsSync(this.DISK_BUFFER_DIR)) {
         fs.mkdirSync(this.DISK_BUFFER_DIR, { recursive: true });
@@ -196,7 +203,7 @@ export class VideoService implements OnModuleInit, OnModuleDestroy {
 
     // 세션 ID 중복 체크
     if (this.activeStreams.has(sessionId) || this.waitingQueue.some(item => item.sessionId === sessionId)) {
-      throw new Error(`이미 사용 중인 세션 ID입니다. 새로운 세션을 시작해주세요.`);
+      throw new Error('이미 사용 중인 세션 ID입니다. 새로운 세션을 시작해주세요.');
     }
 
     // 동시 세션 제한 체크 및 대기열 처리
@@ -389,18 +396,19 @@ export class VideoService implements OnModuleInit, OnModuleDestroy {
     }
   }
 
-  private startVideoSegmentUpload(sessionId: string, intervalMs: number): void {
+  private startVideoSegmentUpload(sessionId: string, intervalMs: number): NodeJS.Timeout {
     const segmentInterval = setInterval(async () => {
       await this.createAndUploadVideoSegment(sessionId);
     }, intervalMs);
 
     this.videoSegmentIntervals.set(sessionId, segmentInterval);
+    return segmentInterval;
   }
 
   private startAdaptiveVideoSegmentUpload(sessionId: string): void {
     const initialInterval = this.DEFAULT_SEGMENT_INTERVAL_MS;
-    this.startVideoSegmentUpload(sessionId, initialInterval);
-    this.sessionSegmentIntervals.set(sessionId, this.videoSegmentIntervals.get(sessionId));
+    const segmentInterval = this.startVideoSegmentUpload(sessionId, initialInterval);
+    this.sessionSegmentIntervals.set(sessionId, segmentInterval);
   }
 
   private adjustSegmentInterval(sessionId: string, latency: number): void {
@@ -443,14 +451,20 @@ export class VideoService implements OnModuleInit, OnModuleDestroy {
       clearInterval(currentInterval);
       
       // Start new interval
-      this.startVideoSegmentUpload(sessionId, newInterval);
-      this.sessionSegmentIntervals.set(sessionId, this.videoSegmentIntervals.get(sessionId));
+      const newSegmentInterval = this.startVideoSegmentUpload(sessionId, newInterval);
+      this.sessionSegmentIntervals.set(sessionId, newSegmentInterval);
     }
   }
 
   private async createAndUploadVideoSegment(sessionId: string): Promise<void> {
+    if (this.segmentUploadInFlight.has(sessionId)) {
+      this.logger.debug(`세션 ${sessionId}의 세그먼트 업로드가 이미 진행 중이라 건너뜁니다.`);
+      return;
+    }
+    this.segmentUploadInFlight.add(sessionId);
+
     const startTime = Date.now();
-    
+
     try {
       const frames = this.frameBuffer.get(sessionId);
       if (!frames || frames.length === 0) {
@@ -480,11 +494,18 @@ export class VideoService implements OnModuleInit, OnModuleDestroy {
       const remainingFrames = frames.filter(frame => frame.timestamp > endTimestamp);
       this.frameBuffer.set(sessionId, remainingFrames);
 
+      // 큐로 넘긴 프레임만큼 세션 메모리 사용량에서 차감 (안 그러면 제한을 넘은 뒤 영원히 프레임이 거부됨)
+      const flushedFrames = frames.filter(frame => frame.timestamp <= endTimestamp);
+      const flushedBytes = flushedFrames.reduce((sum, frame) => sum + frame.frameBuffer.length, 0);
+      this.releaseSessionMemoryUsage(sessionId, flushedBytes);
+
       // Calculate latency and adjust interval
       const latency = Date.now() - startTime;
       this.adjustSegmentInterval(sessionId, latency);
     } catch (error) {
       this.logger.error(`영상 세그먼트 작업 추가 실패 (${sessionId}): ${error}`);
+    } finally {
+      this.segmentUploadInFlight.delete(sessionId);
     }
   }
 
@@ -563,6 +584,10 @@ export class VideoService implements OnModuleInit, OnModuleDestroy {
     this.updateSessionMemoryUsage(sessionId, frameBuffer.length);
 
     const metadata = this.activeStreams.get(sessionId);
+    if (!metadata) {
+      this.logger.warn(`활성화되지 않은 세션 ${sessionId}의 프레임 ${frameId} 수신, 무시합니다.`);
+      return;
+    }
 
     const videoFrame: VideoFrameData = {
       frameId,
@@ -590,7 +615,7 @@ export class VideoService implements OnModuleInit, OnModuleDestroy {
   }
 
   private calculateDynamicBufferSize(currentSize: number): number {
-    const baseSize = Number(process.env.VIDEO_FRAME_BUFFER_SIZE) || 300;
+    const baseSize = getIntEnv('VIDEO_FRAME_BUFFER_SIZE', 300);
     const memoryUsage = process.memoryUsage();
     const heapUsedMB = memoryUsage.heapUsed / 1024 / 1024;
 
@@ -625,6 +650,12 @@ export class VideoService implements OnModuleInit, OnModuleDestroy {
     this.sessionMemoryUsage.set(sessionId, currentMemory + frameSizeMB);
   }
 
+  private releaseSessionMemoryUsage(sessionId: string, releasedBytes: number): void {
+    const currentMemory = this.sessionMemoryUsage.get(sessionId) || 0;
+    const releasedMB = releasedBytes / 1024 / 1024;
+    this.sessionMemoryUsage.set(sessionId, Math.max(0, currentMemory - releasedMB));
+  }
+
   private logMemoryUsage(): void {
     const memoryUsage = process.memoryUsage();
     const heapUsedMB = memoryUsage.heapUsed / 1024 / 1024;
@@ -637,8 +668,6 @@ export class VideoService implements OnModuleInit, OnModuleDestroy {
   }
 
   private cleanupOldTempFiles(): void {
-    const fs = require('fs');
-    const path = require('path');
     const tempDir = '/tmp';
 
     try {
@@ -752,15 +781,15 @@ export class VideoService implements OnModuleInit, OnModuleDestroy {
       const sttStartTime = Date.now();
       this.logger.debug(`[LATENCY] (2) STT API 호출 시작... (ID: ${frameId}, Attempt: ${attempt})`);
 
-      const [response] = await (this.speechClient.recognize(request) as any);
+      const [response] = await this.speechClient.recognize(request);
 
       const sttEndTime = Date.now();
       this.logger.debug(`[LATENCY] (2) STT API 처리 시간: ${sttEndTime - sttStartTime}ms (ID: ${frameId})`);
 
       let transcription = '';
       try {
-        transcription = response.results
-          .map((result: { alternatives?: { transcript?: string }[] }) => result.alternatives?.[0]?.transcript || '')
+        transcription = (response.results ?? [])
+          .map((result) => result.alternatives?.[0]?.transcript || '')
           .filter((t: string) => t.length > 0)
           .join('\n');
       } catch (parseError: unknown) {
@@ -827,6 +856,12 @@ export class VideoService implements OnModuleInit, OnModuleDestroy {
       this.sessionRequestResetInterval.delete(sessionId);
     }
 
+    const adaptiveSegmentInterval = this.sessionSegmentIntervals.get(sessionId);
+    if (adaptiveSegmentInterval) {
+      clearInterval(adaptiveSegmentInterval);
+      this.sessionSegmentIntervals.delete(sessionId);
+    }
+
     await this.createAndUploadVideoSegment(sessionId);
 
     try {
@@ -848,6 +883,7 @@ export class VideoService implements OnModuleInit, OnModuleDestroy {
     this.segmentCounters.delete(sessionId);
     this.sessionRequestCounts.delete(sessionId);
     this.sessionMemoryUsage.delete(sessionId);
+    this.sessionNetworkLatency.delete(sessionId);
     this.clearSessionEmotions(sessionId);
     this.sessionDiaries.delete(sessionId);
     this.llmService.clearConversation(sessionId);

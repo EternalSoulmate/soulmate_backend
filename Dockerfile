@@ -7,9 +7,6 @@ WORKDIR /usr/src/app
 ENV TZ=Asia/Seoul
 RUN ln -snf /usr/share/zoneinfo/$TZ /etc/localtime && echo $TZ > /etc/timezone
 
-# FFmpeg가 root 권한으로 실행되도록 설정
-USER root
-
 # 빌드 도구 및 FFmpeg 설치
 RUN apk add --no-cache python3 make g++ git curl ffmpeg
 
@@ -51,5 +48,8 @@ COPY --from=builder /usr/src/app/dist ./dist
 COPY --from=builder /usr/src/app/public ./public
 
 USER node
+
+HEALTHCHECK --interval=20s --timeout=5s --start-period=30s --retries=5 \
+  CMD curl -f http://localhost:3000/ || exit 1
 
 CMD ["node", "dist/main.js"]

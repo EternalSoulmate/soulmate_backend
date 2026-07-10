@@ -3,13 +3,13 @@ import {
   ArgumentsHost,
   HttpStatus,
   HttpException,
-} from "@nestjs/common";
-import { Request, Response } from "express";
-import { QueryFailedError } from "typeorm";
-import { AuthException } from "../../auth/common/auth.exception";
+} from '@nestjs/common';
+import { Request, Response } from 'express';
+import { QueryFailedError } from 'typeorm';
+import { AuthException } from '../../auth/common/auth.exception';
 
 enum PostgresErrorCode {
-  ALREADY_EXIST = "23505",
+  ALREADY_EXIST = '23505',
 }
 
 interface ErrorResponse {
@@ -28,8 +28,8 @@ interface ErrorResponse {
 @Catch()
 export class ExceptionsFilter {
   public catch(exception: unknown, host: ArgumentsHost): void {
-    let message = "UNKNOWN ERROR";
-    let errorName = "InternalServerError";
+    let message = 'UNKNOWN ERROR';
+    let errorName = 'InternalServerError';
 
     const ctx = host.switchToHttp();
     const res = ctx.getResponse<Response>();
@@ -41,12 +41,12 @@ export class ExceptionsFilter {
       const exceptionResponse = exception.getResponse();
       errorName = exception.constructor.name;
 
-      if (typeof exceptionResponse === "string") {
+      if (typeof exceptionResponse === 'string') {
         message = exceptionResponse;
       } else if (
-        typeof exceptionResponse === "object" &&
+        typeof exceptionResponse === 'object' &&
         exceptionResponse !== null &&
-        "message" in exceptionResponse
+        'message' in exceptionResponse
       ) {
         const responseMessage = (
           exceptionResponse as { message: string | string[] }
@@ -58,11 +58,11 @@ export class ExceptionsFilter {
     }
 
     if (exception instanceof QueryFailedError) {
-      errorName = "DatabaseError";
+      errorName = 'DatabaseError';
       if (exception.driverError?.code === PostgresErrorCode.ALREADY_EXIST) {
-        message = "이미 존재하는 리소스입니다.";
+        message = '이미 존재하는 리소스입니다.';
       } else {
-        message = "데이터베이스 오류가 발생했습니다.";
+        message = '데이터베이스 오류가 발생했습니다.';
       }
     }
 
@@ -71,9 +71,9 @@ export class ExceptionsFilter {
     }
 
     const stack =
-      exception instanceof Error ? exception.stack : "Missing Error Stack";
+      exception instanceof Error ? exception.stack : 'Missing Error Stack';
 
-    if (process.env.NODE_ENV !== "production") {
+    if (process.env.NODE_ENV !== 'production') {
       console.error(`[${errorName}] ${message}`);
       console.error(stack);
     }
@@ -87,10 +87,10 @@ export class ExceptionsFilter {
       error: errorName,
     };
 
-    if (process.env.NODE_ENV !== "production" && exception instanceof Error) {
+    if (process.env.NODE_ENV !== 'production' && exception instanceof Error) {
       errorResponse.details = {
         name: exception.name,
-        stack: exception.stack?.split("\n").slice(0, 5).join("\n"),
+        stack: exception.stack?.split('\n').slice(0, 5).join('\n'),
       };
     }
 

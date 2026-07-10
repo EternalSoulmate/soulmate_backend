@@ -91,7 +91,7 @@ When deploying with Docker, the `GOOGLE_CLOUD_KEYFILE_PATH` in your `.env` file 
 This project uses Docker for containerization.
 
 ```bash
-# Build and run the Docker containers
+# Build and run the Docker containers (local development, hot-reload)
 docker-compose up --build
 
 # To run in detached mode
@@ -99,6 +99,12 @@ docker-compose up --build -d
 ```
 
 This will start the NestJS application, PostgreSQL database, and Redis.
+
+**Production**: `docker-compose.prod.yml` is a separate compose file used for real deployments. It does **not** build from source — it pulls the pre-built image that CI already built and pushed to Docker Hub, and runs it with the compiled production `CMD` instead of hot-reload. It's driven by the CI/CD workflow (`.github/workflows/docker-image.yml`), not run manually in normal circumstances:
+
+```bash
+DOCKER_IMAGE=<dockerhub-user>/soulmate-backend:<tag> docker compose -f docker-compose.prod.yml up -d
+```
 
 ### 3. Local Development (Without Docker)
 #### Database
@@ -179,7 +185,8 @@ yarn typeorm migration:revert
 │   ├── main.ts           # Application entry point
 │   └── ...
 ├── test/                 # E2E and unit tests
-├── docker-compose.yml    # Docker Compose setup for services
+├── docker-compose.yml      # Docker Compose setup for local development (hot-reload)
+├── docker-compose.prod.yml # Docker Compose setup for production (pulls pre-built image, used by CI/CD)
 ├── Dockerfile            # Dockerfile for the NestJS application
 ├── package.json          # Project dependencies and scripts
 ├── README.md             # Project documentation

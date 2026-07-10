@@ -7,14 +7,14 @@ export { EmotionType } from './diary.entity';
 @Entity()
 export class Emotion extends BaseEntity {
   @PrimaryGeneratedColumn()
-    id: number;
+    id!: number;
 
   @Column({
     type: 'enum',
     enum: DiaryEmotionType,
   })
-    emotionType: DiaryEmotionType;
+    emotionType!: DiaryEmotionType;
 
   @Column()
-    imageUrl: string;
+    imageUrl!: string;
 }

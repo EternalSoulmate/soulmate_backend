@@ -55,13 +55,13 @@ export class UpdateUserReqDto {
 
 export class UpdatedUserDto {
   @ApiProperty({ example: 'user@example.com' })
-    email: string;
+    email!: string;
 
   @ApiProperty({ example: '홍길동' })
-    name: string;
+    name!: string;
 
   @ApiProperty({ example: 'https://defaultImage.png' })
-    profileImage: string;
+    profileImage!: string;
 }
 
 export class UpdateUserResDto extends BaseResDto<UpdatedUserDto> {
@@ -75,20 +75,20 @@ export class UpdateUserResDto extends BaseResDto<UpdatedUserDto> {
       profileImage: 'https://defaultImage.png',
     },
   })
-    data: UpdatedUserDto;
+    data!: UpdatedUserDto;
 }
 
 export class ChangePasswordReqDto {
   @IsString()
   @MinLength(8, { message: '비밀번호는 최소 8자 이상이어야 합니다.' })
-    currentPassword: string;
+    currentPassword!: string;
 
   @IsString()
   @MinLength(8, { message: '비밀번호는 최소 8자 이상이어야 합니다.' })
   @Matches(/^(?=.*[A-Za-z])(?=.*\d)(?=.*[!@#$%^&*()_+[\]{};':"\\|,.<>/?]).*$/, {
     message: '비밀번호는 영문, 숫자, 특수문자를 포함해야 합니다.',
   })
-    newPassword: string;
+    newPassword!: string;
 }
 
 export class ChangePasswordResDto extends BaseResDto<boolean> {
@@ -96,13 +96,13 @@ export class ChangePasswordResDto extends BaseResDto<boolean> {
     example: true,
     description: '비밀번호 변경 성공 여부',
   })
-    data: boolean;
+    data!: boolean;
 }
 
 export class RequestPasswordResetReqDto {
   @IsEmail()
   @IsString()
-    email: string;
+    email!: string;
 }
 
 export class RequestPasswordResetResDto extends BaseResDto<boolean> {
@@ -110,19 +110,19 @@ export class RequestPasswordResetResDto extends BaseResDto<boolean> {
     example: true,
     description: '비밀번호 재설정 이메일 발송 성공 여부',
   })
-    data: boolean;
+    data!: boolean;
 }
 
 export class ResetPasswordReqDto {
   @IsString()
-    token: string;
+    token!: string;
 
   @IsString()
   @MinLength(8, { message: '비밀번호는 최소 8자 이상이어야 합니다.' })
   @Matches(/^(?=.*[A-Za-z])(?=.*\d)(?=.*[!@#$%^&*()_+[\]{};':"\\|,.<>/?]).*$/, {
     message: '비밀번호는 영문, 숫자, 특수문자를 포함해야 합니다.',
   })
-    newPassword: string;
+    newPassword!: string;
 }
 
 export class ResetPasswordResDto extends BaseResDto<boolean> {
@@ -130,5 +130,5 @@ export class ResetPasswordResDto extends BaseResDto<boolean> {
     example: true,
     description: '비밀번호 재설정 성공 여부',
   })
-    data: boolean;
+    data!: boolean;
 }

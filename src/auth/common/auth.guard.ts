@@ -4,10 +4,12 @@ import { IJwtService } from '../service/auth.service.interface';
 import { ConfigService } from '@nestjs/config';
 import { Request } from 'express';
 import { RedisConnection } from '../../common/databases/redis/redisConnect';
+import { getIntEnv } from '../../common/config/env.util';
 
 @Injectable()
 export class AuthGuard implements CanActivate {
   private readonly logger = new Logger(AuthGuard.name);
+
   private readonly limit: number;
 
   private readonly ttl: number;
@@ -20,7 +22,7 @@ export class AuthGuard implements CanActivate {
     private readonly redisConnection?: RedisConnection,
   ) {
     this.rateLimitEnabled = this.getConfigValue('RATE_LIMIT_ENABLED', true);
-    this.limit = this.getConfigValue('AUTH_RATE_LIMIT', Number(process.env.AUTH_RATE_LIMIT) || 100);
+    this.limit = this.getConfigValue('AUTH_RATE_LIMIT', getIntEnv('AUTH_RATE_LIMIT', 100));
     this.ttl = this.getConfigValue('AUTH_RATE_TTL', 60000);
   }
 
@@ -47,20 +49,25 @@ export class AuthGuard implements CanActivate {
 
     // 블랙리스트 체크
     if (this.redisConnection) {
+      let isBlacklisted: string | null = null;
       try {
         const redis = this.redisConnection.getConnection();
-        const isBlacklisted = await redis.get(`blacklist:${token}`);
-        if (isBlacklisted) {
-          throw new InvalidTokenException();
-        }
+        isBlacklisted = await redis.get(`blacklist:${token}`);
       } catch (redisError) {
-        // Redis 실패 시 블랙리스트 체크 건너뜀 (데그레이디드 모드)
+        // Redis 조회 자체가 실패한 경우에만 건너뜀 (데그레이디드 모드).
+        // 블랙리스트 판정 결과로 던지는 예외는 이 catch가 삼키면 안 되므로 try 밖에서 처리한다.
         console.warn('Redis blacklist check failed, continuing:', redisError);
+      }
+      if (isBlacklisted) {
+        throw new InvalidTokenException();
       }
     }
 
     try {
       const payload = await this.jwtService.verifyToken(token);
+      if (payload.type !== 'access') {
+        throw new InvalidTokenException();
+      }
       request.user = payload;
       return true;
     } catch (error) {
@@ -89,27 +96,37 @@ export class AuthGuard implements CanActivate {
       return; // Redis가 없으면 레이트 리미팅 건너뜀
     }
 
+    // Redis 조회/갱신 자체의 실패만 이 catch에서 흡수한다.
+    // 레이트 리밋 초과로 던지는 HttpException까지 여기서 삼켜버리면 안 되므로 try 밖에서 판단한다.
+    let current: number | null = null;
+    let key: string | null = null;
     try {
-      const key = this.generateRateLimitKey(request);
+      key = this.generateRateLimitKey(request);
       const redis = this.redisConnection.getConnection();
 
-      const current = await redis.incr(key);
+      current = await redis.incr(key);
 
       if (current === 1) {
         await redis.expire(key, this.ttl / 1000);
       }
-
-      if (current > this.limit) {
-        const ttl = await redis.ttl(key);
-        this.logger.warn(`Rate limit exceeded for IP: ${this.getClientIp(request)}`);
-        throw new HttpException(
-          `너무 많은 인증 시도가 있었습니다. ${ttl}초 후에 다시 시도하세요.`,
-          HttpStatus.TOO_MANY_REQUESTS,
-        );
-      }
     } catch (redisError) {
       // Redis 실패 시 레이트 리미팅 건너뜀 (데그레이디드 모드)
       this.logger.warn('Redis rate limit check failed, continuing:', redisError);
+      return;
+    }
+
+    if (current > this.limit) {
+      let ttl = 0;
+      try {
+        ttl = await this.redisConnection.getConnection().ttl(key);
+      } catch {
+        // ttl 조회 실패는 무시하고 기본 메시지로 차단한다.
+      }
+      this.logger.warn(`Rate limit exceeded for IP: ${this.getClientIp(request)}`);
+      throw new HttpException(
+        `너무 많은 인증 시도가 있었습니다. ${ttl}초 후에 다시 시도하세요.`,
+        HttpStatus.TOO_MANY_REQUESTS,
+      );
     }
   }
 

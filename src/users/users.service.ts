@@ -2,38 +2,40 @@ import {
   Injectable,
   UnauthorizedException,
   NotFoundException,
-} from "@nestjs/common";
-import { User } from "../common/databases/postgre/entity/user.entity";
-import { UsersRepository } from "./users.repository";
+} from '@nestjs/common';
+import { randomBytes } from 'crypto';
+import { User } from '../common/databases/postgre/entity/user.entity';
+import { UsersRepository } from './users.repository';
 import {
   CreateUserResDto,
   CreateUserReqDto,
   CreatingUserDto,
-} from "./dto/createUser";
+} from './dto/createUser';
 import {
   NotGetProviderException,
   UserAlreadyExistsException,
-} from "./users.exception";
-import * as crypto from "crypto";
-import * as bcrypt from "bcryptjs";
-import { createHash } from "crypto";
-import { compare } from "bcryptjs";
-import { EmailService } from "../common/email/email.service";
+} from './users.exception';
+import * as crypto from 'crypto';
+import * as bcrypt from 'bcryptjs';
+import { createHash } from 'crypto';
+import { compare } from 'bcryptjs';
+import { EmailService } from '../common/email/email.service';
 import {
   EmailVerificationResDto,
   SendEmailVerificationCodeResDto,
-} from "./dto/emailAvailable";
-import { UpdateUserReqDto, ChangePasswordResDto, RequestPasswordResetResDto, ResetPasswordResDto } from "./dto/updateUser";
-import { UpdateUserResDto } from "./dto/updateUser";
-import { DeleteUserResDto } from "./dto/deleteUser";
-import { RestoreUserResDto } from "./dto/restoreUser";
-import { RestoreUserReqDto } from "./dto/restoreUser";
-import { TransactionManager } from "../common/databases/postgre/transaction.manager";
-import { Provider } from "../common/databases/postgre/entity/socialAuth.entity";
-import { S3Connection } from "../common/databases/s3/s3Connect";
-import { BaseService } from "../common/base/base.service";
-import { ResourceNotFoundException, ResourceConflictException, UnauthorizedAccessException } from "../common/exceptions/base.exception";
-import { RedisConnection } from "../common/databases/redis/redisConnect";
+} from './dto/emailAvailable';
+import { UpdateUserReqDto, ChangePasswordResDto, RequestPasswordResetResDto, ResetPasswordResDto } from './dto/updateUser';
+import { UpdateUserResDto } from './dto/updateUser';
+import { DeleteUserResDto } from './dto/deleteUser';
+import { RestoreUserResDto } from './dto/restoreUser';
+import { RestoreUserReqDto } from './dto/restoreUser';
+import { TransactionManager } from '../common/databases/postgre/transaction.manager';
+import { Provider } from '../common/databases/postgre/entity/socialAuth.entity';
+import { S3Connection } from '../common/databases/s3/s3Connect';
+import { BaseService } from '../common/base/base.service';
+import { ResourceNotFoundException, ResourceConflictException, UnauthorizedAccessException } from '../common/exceptions/base.exception';
+import { RedisConnection } from '../common/databases/redis/redisConnect';
+import { getIntEnv } from '../common/config/env.util';
 
 @Injectable()
 export class UsersService extends BaseService<User> {
@@ -48,7 +50,7 @@ export class UsersService extends BaseService<User> {
   }
 
   async findById(id: string): Promise<User | null> {
-    return await this.findUserById(id);
+    return this.findUserById(id);
   }
 
   async findAll(): Promise<User[]> {
@@ -58,12 +60,22 @@ export class UsersService extends BaseService<User> {
     return [];
   }
 
-  async create(data: CreateUserReqDto): Promise<CreateUserResDto> {
-    return await this.createUser(data);
+  async create(data: CreateUserReqDto): Promise<User> {
+    const result = await this.createUser(data);
+    const user = await this.usersRepository.findUserById(result.data.id);
+    if (!user) {
+      throw new ResourceNotFoundException('User', result.data.id);
+    }
+    return user;
   }
 
-  async update(id: string, data: UpdateUserReqDto): Promise<UpdateUserResDto> {
-    return await this.updateUser(id, data);
+  async update(id: string, data: UpdateUserReqDto): Promise<User> {
+    await this.updateUser(id, data);
+    const user = await this.usersRepository.findUserById(id);
+    if (!user) {
+      throw new ResourceNotFoundException('User', id);
+    }
+    return user;
   }
 
   async delete(id: string): Promise<void> {
@@ -138,6 +150,9 @@ export class UsersService extends BaseService<User> {
             queryRunner,
           );
         } else {
+          if (!social) {
+            throw new NotGetProviderException();
+          }
           await this.usersRepository.createSocialAuth(
             createdUser.id,
             social.provider,
@@ -155,9 +170,10 @@ export class UsersService extends BaseService<User> {
     return {
       success: true,
       data: {
+        id: createdUser.id,
         email: createdUser.email,
         name: createdUser.name,
-        profileImage: createdUser.profileImage,
+        profileImage: createdUser.profileImage ?? 'https://defaultImage.png',
       },
     };
   }
@@ -166,22 +182,22 @@ export class UsersService extends BaseService<User> {
     userImage?: Express.Multer.File,
   ): Promise<string> {
     if (!userImage) {
-      return "https://defaultImage.png";
+      return 'https://defaultImage.png';
     }
 
     try {
       return await this.s3Connection.saveUserImage(userImage);
     } catch {
-      return "https://defaultImage.png";
+      return 'https://defaultImage.png';
     }
   }
 
   private async hashPassword(password: string): Promise<string> {
     const firstHash: string = crypto
-      .createHash("sha256")
+      .createHash('sha256')
       .update(password)
-      .digest("hex");
-    const saltRounds = parseInt(process.env.JWT_SALT || "10");
+      .digest('hex');
+    const saltRounds = getIntEnv('JWT_SALT', 10);
     return bcrypt.hash(firstHash, saltRounds);
   }
 
@@ -193,9 +209,17 @@ export class UsersService extends BaseService<User> {
     // Rate limiting: prevent spam of verification codes
     const rateLimitKey = `email-verify-rate:${email}`;
     try {
-      const redis = this.transactionManager['dataSource']?.manager?.queryRunner?.data?.source?.initialize?.();
-      // Note: This would need proper Redis integration - simplified for now
+      const redis = this.redisConnection.getConnection();
+      const existingCode = await redis.get(rateLimitKey);
+      if (existingCode) {
+        this.logWarn(`Rate limit exceeded for email: ${email}`);
+        throw new UnauthorizedAccessException('인증 코드 요청이 너무 빠릅니다. 잠시 후 다시 시도해주세요.');
+      }
+      await redis.set(rateLimitKey, '1', 'EX', 60);
     } catch (error) {
+      if (error instanceof UnauthorizedAccessException) {
+        throw error;
+      }
       this.logWarn('Rate limit check failed for email verification');
     }
 
@@ -214,9 +238,9 @@ export class UsersService extends BaseService<User> {
 
     await this.emailService.sendEmail(
       email,
-      "이메일 인증 메일",
+      '이메일 인증 메일',
       textContent,
-      "text",
+      'text',
     );
     this.logDebug(`Email verification code sent to: ${email}`);
     return {
@@ -233,7 +257,7 @@ export class UsersService extends BaseService<User> {
     
     if (!verificationCode || verificationCode.length !== 8) {
       this.logWarn(`Invalid verification code format for: ${email}`);
-      throw new UnauthorizedAccessException("유효하지 않은 인증 코드 형식입니다.");
+      throw new UnauthorizedAccessException('유효하지 않은 인증 코드 형식입니다.');
     }
     
     const storedCode =
@@ -241,13 +265,13 @@ export class UsersService extends BaseService<User> {
     
     if (!storedCode) {
       this.logWarn(`No verification code found for: ${email}`);
-      throw new UnauthorizedAccessException("인증 코드가 만료되었습니다. 다시 요청해주세요.");
+      throw new UnauthorizedAccessException('인증 코드가 만료되었습니다. 다시 요청해주세요.');
     }
     
     const isVerified = storedCode === verificationCode;
     if (!isVerified) {
       this.logWarn(`Email verification failed for: ${email}`);
-      throw new UnauthorizedAccessException("이메일 인증 실패");
+      throw new UnauthorizedAccessException('이메일 인증 실패');
     }
     
     await this.usersRepository.updateUserIsVerified(email, true);
@@ -273,6 +297,7 @@ export class UsersService extends BaseService<User> {
     }
 
     // Password change with current password verification
+    let hashedNewPassword: string | undefined;
     if (updateData.currentPassword && updateData.newPassword) {
       if (!user.localAccount || !user.localAccount.password) {
         throw new UnauthorizedAccessException('로컬 계정이 아닙니다.');
@@ -287,20 +312,25 @@ export class UsersService extends BaseService<User> {
       if (!isMatch) {
         throw new UnauthorizedAccessException('현재 비밀번호가 올바르지 않습니다.');
       }
-      // Update password through repository
-      await this.usersRepository.updateUserPassword(user.id, await this.hashPassword(updateData.newPassword));
+      hashedNewPassword = await this.hashPassword(updateData.newPassword);
     } else if (updateData.newPassword && !updateData.currentPassword) {
       throw new UnauthorizedAccessException('현재 비밀번호가 필요합니다.');
     }
 
-    const updatedUser = await this.usersRepository.updateUser(id, updateData);
+    // 비밀번호 변경과 프로필 업데이트는 서로 다른 테이블에 대한 쓰기이므로 하나의 트랜잭션으로 묶는다.
+    const updatedUser = await this.transactionManager.runInTransaction(async (queryRunner) => {
+      if (hashedNewPassword) {
+        await this.usersRepository.updateUserPassword(user.id, hashedNewPassword, queryRunner);
+      }
+      return this.usersRepository.updateUser(id, updateData, queryRunner);
+    });
 
     this.logDebug(`User updated successfully: ${id}`);
     return {
       data: {
         email: updatedUser.email,
         name: updatedUser.name,
-        profileImage: updatedUser.profileImage,
+        profileImage: updatedUser.profileImage ?? 'https://defaultImage.png',
       },
       success: true,
     };
@@ -344,6 +374,24 @@ export class UsersService extends BaseService<User> {
 
   async requestPasswordReset(email: string): Promise<RequestPasswordResetResDto> {
     this.logDebug(`Requesting password reset for: ${email}`);
+
+    // Rate limiting: prevent spam of password reset emails
+    const rateLimitKey = `password-reset-rate:${email}`;
+    try {
+      const redis = this.redisConnection.getConnection();
+      const existing = await redis.get(rateLimitKey);
+      if (existing) {
+        this.logWarn(`Rate limit exceeded for password reset: ${email}`);
+        throw new UnauthorizedAccessException('비밀번호 재설정 요청이 너무 빠릅니다. 잠시 후 다시 시도해주세요.');
+      }
+      await redis.set(rateLimitKey, '1', 'EX', 60);
+    } catch (error) {
+      if (error instanceof UnauthorizedAccessException) {
+        throw error;
+      }
+      this.logWarn('Rate limit check failed for password reset');
+    }
+
     const user = await this.usersRepository.findUserByEmail(email);
     if (!user) {
       // 사용자가 없어도 보안상 성공으로 응답
@@ -390,7 +438,7 @@ export class UsersService extends BaseService<User> {
   }
 
   async resetPassword(token: string, newPassword: string): Promise<ResetPasswordResDto> {
-    this.logDebug(`Resetting password with token`);
+    this.logDebug('Resetting password with token');
     
     try {
       const redis = this.redisConnection.getConnection();
@@ -424,8 +472,7 @@ export class UsersService extends BaseService<User> {
   }
 
   private generateSecureToken(): string {
-    const crypto = require('crypto');
-    return crypto.randomBytes(32).toString('hex');
+    return randomBytes(32).toString('hex');
   }
 
   async softDeleteUser(id: string): Promise<DeleteUserResDto> {
@@ -435,8 +482,10 @@ export class UsersService extends BaseService<User> {
       this.logWarn(`User not found for deletion: ${id}`);
       throw new ResourceNotFoundException('User', id);
     }
-    const deleteReason = "회원 탈퇴";
-    await this.usersRepository.softDeleteUser(user.id, deleteReason);
+    const deleteReason = '회원 탈퇴';
+    await this.transactionManager.runInTransaction((queryRunner) =>
+      this.usersRepository.softDeleteUser(user.id, deleteReason, queryRunner),
+    );
     this.logDebug(`User soft deleted successfully: ${id}`);
     return {
       success: true,
@@ -452,13 +501,13 @@ export class UsersService extends BaseService<User> {
     // 이메일 인증 코드 검증 추가
     if (!restoreUser.verificationCode) {
       this.logWarn(`Missing verification code for restoration: ${restoreUser.email}`);
-      throw new UnauthorizedAccessException("이메일 인증 코드가 필요합니다.");
+      throw new UnauthorizedAccessException('이메일 인증 코드가 필요합니다.');
     }
 
     const storedCode = await this.usersRepository.getEmailVerificationCode(restoreUser.email);
     if (storedCode !== restoreUser.verificationCode) {
       this.logWarn(`Invalid verification code for restoration: ${restoreUser.email}`);
-      throw new UnauthorizedAccessException("인증 코드가 일치하지 않습니다.");
+      throw new UnauthorizedAccessException('인증 코드가 일치하지 않습니다.');
     }
 
     const user = await this.usersRepository.findUserByEmailWithDeleted(
@@ -470,14 +519,19 @@ export class UsersService extends BaseService<User> {
       throw new ResourceNotFoundException('User', restoreUser.email);
     }
 
+    if (!user.localAccount) {
+      this.logWarn(`Restore attempted on non-local account: ${restoreUser.email}`);
+      throw new UnauthorizedAccessException('로컬 계정이 아닙니다.');
+    }
+
     const isPasswordCorrect = await bcrypt.compare(
-      crypto.createHash("sha256").update(restoreUser.password).digest("hex"),
+      crypto.createHash('sha256').update(restoreUser.password).digest('hex'),
       user.localAccount.password,
     );
 
     if (!isPasswordCorrect) {
       this.logWarn(`Password mismatch for user restoration: ${restoreUser.email}`);
-      throw new UnauthorizedAccessException("비밀번호가 일치하지 않습니다.");
+      throw new UnauthorizedAccessException('비밀번호가 일치하지 않습니다.');
     }
 
     await this.transactionManager.runInTransaction(async (entityManager) => {

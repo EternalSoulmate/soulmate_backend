@@ -32,64 +32,59 @@ export class DiariesService extends BaseService<Diary> {
   }
 
   async findById(id: number): Promise<Diary | null> {
-    return await this.diariesRepository.findDiaryById(id);
+    return this.diariesRepository.findDiaryById(id);
   }
 
   async findAll(): Promise<Diary[]> {
-    return await this.getDiaries();
+    this.logWarn('findAll() is not supported for DiariesService; diaries are always scoped to a user');
+    return [];
   }
 
   async create(data: CreateDiaryInput): Promise<Diary> {
-    return await this.createDiary(data.userId, data);
+    return this.createDiary(data.userId, data);
   }
 
   async update(id: number, data: UpdateDiaryInput): Promise<Diary> {
-    if (data.todayDiary) {
-      const result = await this.updateDiary(id, data.todayDiary);
-      return await this.findById(id);
+    const existing = await this.findById(id);
+    if (!existing) {
+      throw DiariesException.DiaryNotFound();
     }
-    return await this.findById(id);
+    if (data.todayDiary) {
+      await this.updateDiary(id, existing.userId, data.todayDiary);
+    }
+    const diary = await this.findById(id);
+    if (!diary) {
+      throw DiariesException.DiaryNotFound();
+    }
+    return diary;
   }
 
   async delete(id: number): Promise<void> {
-    await this.deleteDiary(id);
-  }
-
-  async getDiaries(): Promise<Diary[]> {
-    this.logDebug('Fetching all diaries');
-    const diaries = await this.diariesRepository.findDiaries();
-
-    if (!diaries) {
-      this.logWarn('No diaries found');
+    const existing = await this.findById(id);
+    if (!existing) {
       throw DiariesException.DiaryNotFound();
     }
+    await this.deleteDiary(id, existing.userId);
+  }
+
+  async getDiaries(userId: string, page: number = 1, limit: number = 20): Promise<Diary[]> {
+    this.logDebug(`Fetching diaries for user: ${userId}, page: ${page}, limit: ${limit}`);
+    const diaries = await this.diariesRepository.findDiaries(userId, page, limit);
     this.logDebug(`Found ${diaries.length} diaries`);
     return diaries;
   }
 
   async getDiaryByUserId(userId: string): Promise<Diary[]> {
     this.logDebug(`Fetching diaries for user: ${userId}`);
-    
+
     // Validate userId format
     if (!userId || typeof userId !== 'string') {
       this.logWarn(`Invalid userId provided: ${userId}`);
       throw DiariesException.DiaryNotFound();
     }
-    
+
+    // findDiaryByUserId는 이미 user.id = userId 조건으로 조회하므로 결과는 항상 해당 사용자 소유
     const diary = await this.diariesRepository.findDiaryByUserId(userId);
-
-    if (!diary) {
-      this.logWarn(`No diaries found for user: ${userId}`);
-      throw DiariesException.DiaryNotFound();
-    }
-
-    // 소유권 검증: 모든 일기가 해당 사용자의 것인지 확인
-    for (const d of diary) {
-      if (d.user?.id !== userId) {
-        this.logWarn(`Unauthorized access attempt: User ${userId} tried to access diary ${d.id} belonging to user ${d.user?.id}`);
-        throw DiariesException.DiaryNotFound();
-      }
-    }
 
     this.logDebug(`Found ${diary.length} diaries for user: ${userId}`);
     return diary;
@@ -109,6 +104,7 @@ export class DiariesService extends BaseService<Diary> {
       throw DiariesException.DiaryNotFound();
     }
     
+    // findDiariesByDate는 이미 user.id = userId 조건으로 조회하므로 결과는 항상 해당 사용자 소유
     const diary = await this.diariesRepository.findDiariesByDate(
       userId,
       year,
@@ -118,12 +114,6 @@ export class DiariesService extends BaseService<Diary> {
 
     if (!diary) {
       this.logWarn(`Diary not found for user: ${userId}, date: ${year}-${month}-${date}`);
-      throw DiariesException.DiaryNotFound();
-    }
-
-    // 소유권 검증
-    if (diary.user?.id !== userId) {
-      this.logWarn(`Unauthorized access attempt: User ${userId} tried to access diary ${diary.id} belonging to user ${diary.user?.id}`);
       throw DiariesException.DiaryNotFound();
     }
 
@@ -164,15 +154,37 @@ export class DiariesService extends BaseService<Diary> {
     }
 
     this.logDebug('Creating new diary');
-    const diary = await this.diariesRepository.createDiary(userId, createDiaryDto);
+    try {
+      const diary = await this.diariesRepository.createDiary(userId, createDiaryDto);
 
-    if (!diary) {
-      this.logError('Failed to create diary');
-      throw DiariesException.DiaryNotCreated();
+      if (!diary) {
+        this.logError('Failed to create diary');
+        throw DiariesException.DiaryNotCreated();
+      }
+
+      this.logDebug(`New diary created successfully: ${diary.id}`);
+      return diary;
+    } catch (error) {
+      // 동시 요청으로 다른 트랜잭션이 먼저 오늘의 일기를 만든 경우, unique 제약 위반을 업데이트로 전환한다.
+      if (this.isUniqueViolation(error)) {
+        this.logWarn(`Concurrent diary creation detected for user: ${userId}, falling back to update`);
+        const existing = await this.diariesRepository.findTodaysDiary(userId);
+        if (existing) {
+          await this.diariesRepository.updateDiaryContent(existing.id, createDiaryDto);
+          return { ...existing, ...createDiaryDto, id: existing.id };
+        }
+      }
+      throw error;
     }
+  }
 
-    this.logDebug(`New diary created successfully: ${diary.id}`);
-    return diary;
+  private isUniqueViolation(error: unknown): boolean {
+    return (
+      typeof error === 'object' &&
+      error !== null &&
+      'code' in error &&
+      (error as { code?: string }).code === '23505'
+    );
   }
 
   private sanitizeHtml(input: string): string {
@@ -188,13 +200,14 @@ export class DiariesService extends BaseService<Diary> {
 
   async updateDiary(
     id: number,
+    userId: string,
     todayDiary: string,
   ): Promise<UpdateResult> {
     this.logDebug(`Updating diary: ${id}`);
     const diary = await this.diariesRepository.findDiaryById(id);
 
-    if (!diary) {
-      this.logWarn(`Diary not found for update: ${id}`);
+    if (!diary || diary.userId !== userId) {
+      this.logWarn(`Diary not found or not owned by user for update: ${id}`);
       throw DiariesException.DiaryNotFound();
     }
 
@@ -209,12 +222,12 @@ export class DiariesService extends BaseService<Diary> {
     return updatedDiary;
   }
 
-  async deleteDiary(id: number): Promise<void> {
+  async deleteDiary(id: number, userId: string): Promise<void> {
     this.logDebug(`Deleting diary: ${id}`);
     const diary = await this.diariesRepository.findDiaryById(id);
 
-    if (!diary) {
-      this.logWarn(`Diary not found for deletion: ${id}`);
+    if (!diary || diary.userId !== userId) {
+      this.logWarn(`Diary not found or not owned by user for deletion: ${id}`);
       throw DiariesException.DiaryNotFound();
     }
 

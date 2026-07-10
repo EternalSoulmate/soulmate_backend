@@ -1,5 +1,6 @@
 import { Injectable, OnModuleDestroy, OnModuleInit, Logger } from '@nestjs/common';
 import Redis, { RedisOptions } from 'ioredis';
+import { getIntEnv } from '../../config/env.util';
 
 type RedisConfig = RedisOptions & {
   keyPrefix: string;
@@ -7,9 +8,9 @@ type RedisConfig = RedisOptions & {
 
 @Injectable()
 export class RedisConnection implements OnModuleInit, OnModuleDestroy {
-  private connection: Redis;
+  private connection!: Redis;
 
-  private config: RedisConfig;
+  private config!: RedisConfig;
 
   private readonly logger = new Logger(RedisConnection.name);
 
@@ -26,7 +27,7 @@ export class RedisConnection implements OnModuleInit, OnModuleDestroy {
   async connect(): Promise<void> {
     this.config = {
       host: process.env.REDIS_HOST || 'localhost',
-      port: Number(process.env.REDIS_PORT) || 6379,
+      port: getIntEnv('REDIS_PORT', 6379),
       password: process.env.REDIS_PASSWORD,
       keyPrefix: process.env.REDIS_PREFIX || 'soulmate:',
       retryStrategy: (times: number) => {

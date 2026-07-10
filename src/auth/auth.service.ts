@@ -8,6 +8,7 @@ import {
   UnsupportedProviderException,
   EmailNotVerifiedException,
   UserNotFoundException,
+  EmailRequiredException,
 } from './common/auth.exception';
 import { LoginDto, TokenInfo } from './dto/login.dto';
 import { compare } from 'bcryptjs';
@@ -19,10 +20,14 @@ import { AuthAppleService } from './service/auth.apple.service';
 import { AuthJwtService } from './service/auth.jwt.service';
 import { IAuthService } from './service/auth.service.interface';
 import { RedisConnection } from '../common/databases/redis/redisConnect';
+import { AuthRedisService } from './service/auth.redis.service';
+import { getIntEnv } from '../common/config/env.util';
 
 @Injectable()
 export class AuthService implements IAuthService {
   private readonly logger = new Logger(AuthService.name);
+
+  private readonly loginLockoutSeconds = getIntEnv('LOGIN_LOCKOUT_TIME_SECONDS', 15 * 60);
 
   constructor(
     @Inject('IAuthRepository') private readonly authRepository: IAuthRepository,
@@ -31,6 +36,7 @@ export class AuthService implements IAuthService {
     private readonly appleService: AuthAppleService,
     private readonly jwtService: AuthJwtService,
     private readonly redisConnection: RedisConnection,
+    private readonly authRedisService: AuthRedisService,
   ) {}
 
   async login(loginDto: LoginDto): Promise<TokenInfo> {
@@ -39,9 +45,12 @@ export class AuthService implements IAuthService {
         ? loginDto.email
         : await this.getSocialEmail(loginDto.provider, loginDto.code);
 
+    if (!email) {
+      throw new EmailRequiredException();
+    }
+
     // Rate limiting: check failed login attempts
-    const maxAttempts = Number(process.env.MAX_LOGIN_ATTEMPTS) || 5;
-    const lockoutTime = Number(process.env.LOGIN_LOCKOUT_TIME) || 15 * 60 * 1000; // 15 minutes
+    const maxAttempts = getIntEnv('MAX_LOGIN_ATTEMPTS', 5);
 
     try {
       const redis = this.redisConnection.getConnection();
@@ -99,6 +108,12 @@ export class AuthService implements IAuthService {
       loginDto.provider,
     );
 
+    await this.authRedisService.saveRefreshToken(
+      user.id,
+      tokenInfo.refreshToken,
+      this.jwtService.getRefreshTokenTtlSeconds(),
+    );
+
     this.logger.log(`User logged in successfully: ${email}`);
     return tokenInfo;
   }
@@ -111,7 +126,7 @@ export class AuthService implements IAuthService {
       
       if (attempts === 1) {
         // First attempt, set expiry
-        await redis.expire(attemptKey, 15 * 60); // 15 minutes
+        await redis.expire(attemptKey, this.loginLockoutSeconds);
       }
       
       this.logger.warn(`Failed login attempt ${attempts} for ${email}`);
@@ -146,7 +161,7 @@ export class AuthService implements IAuthService {
     }
   }
 
-  async getSocialEmail(provider: TokenProvider, code: string): Promise<string> {
+  async getSocialEmail(provider: TokenProvider, code: string | undefined): Promise<string> {
     if (!code) {
       throw new SocialLoginRequireCodeException();
     }
@@ -195,8 +210,15 @@ export class AuthService implements IAuthService {
 
     try {
       const payload = await this.jwtService.verifyToken(refreshToken);
+      if (payload.type !== 'refresh') {
+        this.logger.warn('Access token was used as a refresh token');
+        throw new RefreshTokenInvalidException();
+      }
       email = payload.email;
     } catch (error) {
+      if (error instanceof RefreshTokenInvalidException) {
+        throw error;
+      }
       this.logger.warn('Refresh token verification failed');
       throw new RefreshTokenInvalidException();
     }
@@ -206,14 +228,35 @@ export class AuthService implements IAuthService {
       throw new RefreshTokenEmailNotFoundException();
     }
 
+    const isBlacklisted = await this.authRedisService.isTokenBlacklisted(refreshToken);
+    if (isBlacklisted) {
+      this.logger.warn(`Refresh failed: token is blacklisted for ${email}`);
+      throw new RefreshTokenInvalidException();
+    }
+
+    const trackedUserId = await this.authRedisService.getUserIdByRefreshToken(refreshToken);
+    if (!trackedUserId) {
+      this.logger.warn(`Refresh failed: token is not tracked/already used for ${email}`);
+      throw new RefreshTokenInvalidException();
+    }
+
     const user = await this.authRepository.findUserbyEmail(email);
     if (!user) {
       this.logger.warn(`Refresh failed: User not found for ${email}`);
       throw new UserNotFoundException();
     }
 
+    // Refresh token rotation: 기존 토큰은 폐기하고 새 토큰 쌍을 발급/추적한다.
+    await this.authRedisService.removeRefreshToken(refreshToken);
+    const tokenInfo = await this.jwtService.getJwtToken(email, user.id, 'email');
+    await this.authRedisService.saveRefreshToken(
+      user.id,
+      tokenInfo.refreshToken,
+      this.jwtService.getRefreshTokenTtlSeconds(),
+    );
+
     this.logger.log(`Token refreshed successfully for ${email}`);
-    return this.jwtService.getJwtToken(email, user.id, 'email');
+    return tokenInfo;
   }
 
   async logout(accessToken: string, refreshToken: string): Promise<void> {
@@ -221,16 +264,14 @@ export class AuthService implements IAuthService {
       const payload = await this.jwtService.verifyToken(accessToken);
 
       try {
-        const redis = this.redisConnection.getConnection();
-
         // Access token을 블랙리스트에 추가 (만료 시간까지)
         const ttl = payload.exp ? payload.exp - Math.floor(Date.now() / 1000) : 0;
         if (ttl > 0) {
-          await redis.set(`blacklist:${accessToken}`, '1', 'EX', ttl);
+          await this.authRedisService.addTokenToBlacklist(accessToken, ttl);
         }
 
-        // Refresh token을 블랙리스트에 추가 (7일)
-        await redis.set(`blacklist:${refreshToken}`, '1', 'EX', 7 * 24 * 60 * 60);
+        // Refresh token은 추적 목록에서 제거해 재사용을 막는다.
+        await this.authRedisService.removeRefreshToken(refreshToken);
 
         this.logger.log('User logged out successfully');
       } catch (redisError) {

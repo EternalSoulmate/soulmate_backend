@@ -1,5 +1,5 @@
 import { Injectable, Logger, Inject, forwardRef } from '@nestjs/common';
-import { GoogleGenerativeAI, GenerativeModel } from '@google/generative-ai';
+import { GoogleGenerativeAI, GenerativeModel, GenerateContentStreamResult } from '@google/generative-ai';
 import { ConfigService } from '@nestjs/config';
 import {
   LLMConfig,
@@ -13,30 +13,30 @@ import {
 import { DiaryPrompts } from './prompts/diary-prompts';
 import { LambdaEmotionType } from '../video/type/video.types';
 import { VideoGateway } from '../video/video.gateway';
+import { getIntEnv, getFloatEnv } from '../../common/config/env.util';
 
 @Injectable()
 export class LLMService {
   private readonly logger = new Logger(LLMService.name);
 
   private readonly genAI: GoogleGenerativeAI;
-  
+
   private conversationHistory = new Map<string, GeminiMessage[]>();
-  
+
   private lastApiCallTime = 0;
 
-  private readonly MIN_API_CALL_INTERVAL = Number(process.env.LLM_MIN_API_CALL_INTERVAL) || 10000; // 💡 6초 -> 10초로 증가
+  private readonly MIN_API_CALL_INTERVAL = getIntEnv('LLM_MIN_API_CALL_INTERVAL', 10000); // 💡 6초 -> 10초로 증가
 
   constructor(
     private readonly configService: ConfigService,
     @Inject(forwardRef(() => VideoGateway)) public readonly videoGateway: VideoGateway,
   ) {
     const apiKey = this.configService.get<string>('GEMINI_API_KEY');
-    
+
     if (!apiKey) {
-      this.logger.warn('GEMINI_API_KEY가 설정되지 않았습니다');
-    } else {
-      this.logger.debug(`[LLMService] GEMINI_API_KEY 로드됨 (길이: ${apiKey.length}자)`); // 💡 API 키 로드 확인 로그
+      throw new Error('Missing required environment variable: GEMINI_API_KEY');
     }
+    this.logger.debug(`[LLMService] GEMINI_API_KEY 로드됨 (길이: ${apiKey.length}자)`); // 💡 API 키 로드 확인 로그
     this.logger.debug(`[LLMService] 설정된 LLM_MIN_API_CALL_INTERVAL: ${this.MIN_API_CALL_INTERVAL}ms`); // 💡 실제 적용 값 로그 추가
     
     this.genAI = new GoogleGenerativeAI(apiKey);
@@ -67,7 +67,7 @@ export class LLMService {
     prompt: string,
     callerInfo: string = 'Unknown',
     sessionId: string | undefined,
-  ): Promise<any> {
+  ): Promise<GenerateContentStreamResult> {
     try {
       const now = Date.now();
       const timeSinceLastCall = now - this.lastApiCallTime;
@@ -109,8 +109,8 @@ export class LLMService {
     systemInstruction?: string,
     callerInfo: string = 'Unknown', // 💡 호출자 정보 파라미터 추가
   ): Promise<string> {
-    const maxRetries = Number(process.env.LLM_MAX_RETRIES) || 3;
-    const baseDelay = Number(process.env.LLM_RETRY_DELAY_MS) || 1000;
+    const maxRetries = getIntEnv('LLM_MAX_RETRIES', 3);
+    const baseDelay = getIntEnv('LLM_RETRY_DELAY_MS', 1000);
     
     for (let attempt = 1; attempt <= maxRetries; attempt++) {
       try {
@@ -321,8 +321,8 @@ export class LLMService {
         responseText = await this.callGemini(prompt, {
           provider: 'gemini',
           model: process.env.LLM_DIARY_MODEL || process.env.LLM_FLASH_MODEL || 'gemini-2.5-flash-lite', 
-          temperature: Number(process.env.LLM_DIARY_TEMPERATURE) || 0.8,
-          maxTokens: Number(process.env.LLM_DIARY_MAX_TOKENS) || 2000,
+          temperature: getFloatEnv('LLM_DIARY_TEMPERATURE', 0.8),
+          maxTokens: getIntEnv('LLM_DIARY_MAX_TOKENS', 2000),
         }, systemInstruction, callerInfo); // 💡 호출자 정보 전달
       } catch (llmError: unknown) {
         const errorMessage = llmError instanceof Error ? llmError.message : String(llmError);
@@ -470,7 +470,7 @@ export class LLMService {
       
       this.videoGateway.server.to(sessionId).emit('diary-stream-start');
       
-      for await (const chunk of resultStream) {
+      for await (const chunk of resultStream.stream) {
         const chunkText = chunk.text();
         this.videoGateway.server.to(sessionId).emit('diary-stream-chunk', chunkText);
       }
@@ -498,7 +498,7 @@ export class LLMService {
       
       const responseText = await this.callGemini(promptAdvice, {
         model: modelName,
-        temperature: Number(process.env.LLM_REALTIME_DIARY_TEMPERATURE) || 0.8,
+        temperature: getFloatEnv('LLM_REALTIME_DIARY_TEMPERATURE', 0.8),
         maxTokens: 500,
       }, systemInstruction, 'generateRealtimeDiaryStream_2차'); // 💡 호출자 정보 전달
 
@@ -552,8 +552,8 @@ export class LLMService {
         responseText = await this.callGemini(prompt, {
           provider: 'gemini',
           model: process.env.LLM_FINAL_DIARY_MODEL || process.env.LLM_FLASH_MODEL || 'gemini-2.5-flash-lite',
-          temperature: Number(process.env.LLM_FINAL_DIARY_TEMPERATURE) || 0.7,
-          maxTokens: Number(process.env.LLM_FINAL_DIARY_MAX_TOKENS) || 1000,
+          temperature: getFloatEnv('LLM_FINAL_DIARY_TEMPERATURE', 0.7),
+          maxTokens: getIntEnv('LLM_FINAL_DIARY_MAX_TOKENS', 1000),
         }, systemInstruction, 'generateFinalDiary'); // 💡 호출자 정보 전달
         this.logger.debug(`[LLMService] (Final Diary) LLM 호출 완료 (Session: ${sessionId})`);
         this.logger.debug(`[LLMService] LLM Raw Response Text: ${responseText?.substring(0, 1000)}`);

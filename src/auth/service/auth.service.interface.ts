@@ -27,4 +27,8 @@ export interface IJwtService {
   verifyToken(token: string): Promise<VerifyTokenPayload>;
 
   validateToken(token: string): Promise<boolean>;
+
+  getAccessTokenTtlSeconds(): number;
+
+  getRefreshTokenTtlSeconds(): number;
 }

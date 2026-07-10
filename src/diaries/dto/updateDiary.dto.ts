@@ -7,13 +7,13 @@ import { IsString } from 'class-validator';
 
 
 export class UpdateDiaryResponseDto {
-  id: number;
+  id!: number;
 
-  summary: string;
+  summary!: string;
 
-  content: string;
+  content!: string;
 
-  image: string;
+  image!: string;
 
-  emotionId: number;
+  emotionId!: number;
 }

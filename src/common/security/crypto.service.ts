@@ -1,5 +1,5 @@
 import { Injectable, Logger } from '@nestjs/common';
-import { createHash, createHmac, randomBytes, timingSafeEqual } from 'crypto';
+import { createHash, createHmac, randomBytes, timingSafeEqual, createCipheriv, createDecipheriv } from 'crypto';
 
 interface RedisConnection {
   getConnection(): {
@@ -28,7 +28,9 @@ export class CryptoService {
   private readonly SECRET_KEY = process.env.HMAC_SECRET_KEY || (() => {
     throw new Error('HMAC_SECRET_KEY environment variable is required in production');
   })();
+
   private readonly NONCE_TTL = 5 * 60 * 1000; // 5 minutes
+
   private readonly TIMESTAMP_TOLERANCE = 30 * 1000; // 30 seconds
 
   private nonceStore = new Map<string, number>();
@@ -66,10 +68,15 @@ export class CryptoService {
     receivedSignature: string,
   ): boolean {
     const expectedSignature = this.generateSignature(payload, timestamp, nonce);
-    return timingSafeEqual(
-      Buffer.from(expectedSignature),
-      Buffer.from(receivedSignature),
-    );
+    const expectedBuffer = Buffer.from(expectedSignature);
+    const receivedBuffer = Buffer.from(receivedSignature);
+
+    // timingSafeEqual은 길이가 다르면 예외를 던지므로 먼저 길이를 확인한다.
+    if (expectedBuffer.length !== receivedBuffer.length) {
+      return false;
+    }
+
+    return timingSafeEqual(expectedBuffer, receivedBuffer);
   }
 
   /**
@@ -144,10 +151,10 @@ export class CryptoService {
     const key = Buffer.from(encryptionKey, 'utf8').slice(0, 32);
     const iv = randomBytes(16);
     
-    const crypto = require('crypto');
-    const cipher = crypto.createCipheriv(algorithm, key, iv);
+    const cipher = createCipheriv(algorithm, key, iv);
     
-    let encrypted = cipher.update(plaintext, 'utf8', 'hex');
+    const plaintextStr = typeof plaintext === 'string' ? plaintext : plaintext.toString('utf8');
+    let encrypted = cipher.update(plaintextStr, 'utf8', 'hex');
     encrypted += cipher.final('hex');
     
     const authTag = cipher.getAuthTag();
@@ -170,8 +177,7 @@ export class CryptoService {
     }
     const key = Buffer.from(encryptionKey, 'utf8').slice(0, 32);
     
-    const crypto = require('crypto');
-    const decipher = crypto.createDecipheriv(algorithm, key, Buffer.from(iv, 'hex'));
+    const decipher = createDecipheriv(algorithm, key, Buffer.from(iv, 'hex'));
     decipher.setAuthTag(Buffer.from(authTag, 'hex'));
     
     let decrypted = decipher.update(encrypted, 'hex', 'utf8');

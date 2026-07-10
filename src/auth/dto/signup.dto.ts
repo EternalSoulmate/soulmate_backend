@@ -8,7 +8,7 @@ export class SignupDto {
   })
   @IsEmail()
   @IsNotEmpty()
-    email: string;
+    email!: string;
 
   @ApiProperty({
     description: '사용자 비밀번호 (최소 8자)',
@@ -17,7 +17,7 @@ export class SignupDto {
   @IsString()
   @IsNotEmpty()
   @MinLength(8)
-    password: string;
+    password!: string;
 
   @ApiProperty({
     description: '사용자 이름',
@@ -25,7 +25,7 @@ export class SignupDto {
   })
   @IsString()
   @IsNotEmpty()
-    username: string;
+    username!: string;
 
   @ApiProperty({
     description: '사용자 프로필 이미지 URL',

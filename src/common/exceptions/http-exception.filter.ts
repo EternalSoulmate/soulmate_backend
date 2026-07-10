@@ -6,6 +6,7 @@ import {
   Logger,
 } from '@nestjs/common';
 import { Response } from 'express';
+import { HttpExceptionResponseDto } from '../dto/httpExceptionResponse.dto';
 
 @Catch(HttpException)
 export class HttpErrorFilter implements ExceptionFilter {
@@ -23,7 +24,7 @@ export class HttpErrorFilter implements ExceptionFilter {
       message = exceptionResponse;
       errorCode = 'ERROR';
     } else {
-      const responseObj = exceptionResponse as any;
+      const responseObj = exceptionResponse as HttpExceptionResponseDto;
       message = responseObj.message ?? '알 수 없는 서버 오류입니다.';
       errorCode = responseObj.errorCode ?? 'ERROR';
     }

@@ -11,17 +11,17 @@ import { User } from './user.entity';
 @Entity('localAuth')
 export class LocalAuth extends BaseEntity {
   @PrimaryGeneratedColumn()
-    id: number;
+    id!: number;
 
   @Column()
-    password: string;
+    password!: string;
 
   @Column({ name: 'userId' })
-    userId: string;
+    userId!: string;
 
   @OneToOne(() => User, (user) => user.localAccount, {
     onDelete: 'CASCADE',
   })
   @JoinColumn({ name: 'userId' })
-    user: User;
+    user!: User;
 }

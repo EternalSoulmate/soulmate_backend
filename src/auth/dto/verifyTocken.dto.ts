@@ -1,7 +1,11 @@
-export class VerifyTokenPayload {
-  email: string;
+export type TokenType = 'access' | 'refresh';
 
-  id: string;
+export class VerifyTokenPayload {
+  email!: string;
+
+  id!: string;
+
+  type!: TokenType;
 
   exp?: number;
 

@@ -26,8 +26,14 @@ export class DiariesController {
 
   @Get()
   @diariesSwagger.getDiaries()
-  async getDiaries(): Promise<Diary[]> {
-    return this.diariesService.getDiaries();
+  async getDiaries(
+    @GetUser('id') userId: string,
+      @Query('page') page?: string,
+      @Query('limit') limit?: string,
+  ): Promise<Diary[]> {
+    const pageNumber = page ? parseInt(page, 10) : 1;
+    const limitNumber = limit ? parseInt(limit, 10) : 20;
+    return this.diariesService.getDiaries(userId, pageNumber, limitNumber);
   }
 
   @Get('user')
@@ -73,15 +79,19 @@ export class DiariesController {
   @Patch(':id')
   @diariesSwagger.updateDiary()
   async updateDiary(
-    @Param('id') id: number,
+    @GetUser('id') userId: string,
+      @Param('id') id: number,
       @Body('todayDiary') todayDiary: string,
   ): Promise<UpdateResult> {
-    return this.diariesService.updateDiary(id, todayDiary);
+    return this.diariesService.updateDiary(id, userId, todayDiary);
   }
 
   @Delete(':id')
   @diariesSwagger.deleteDiary()
-  async deleteDiary(@Param('id') id: number): Promise<void> {
-    await this.diariesService.deleteDiary(id);
+  async deleteDiary(
+    @GetUser('id') userId: string,
+      @Param('id') id: number,
+  ): Promise<void> {
+    await this.diariesService.deleteDiary(id, userId);
   }
 }

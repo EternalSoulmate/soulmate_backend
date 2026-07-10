@@ -2,7 +2,7 @@ import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 
 export class BaseResDto<T> {
   @ApiProperty({ example: true })
-    success: boolean;
+    success!: boolean;
 
   @ApiPropertyOptional({ example: '정상적으로 처리되었습니다.' })
     message?: string;
@@ -18,5 +18,5 @@ export class BaseResDto<T> {
     nullable: true,
     required: false,
   })
-    data: T | null;
+    data!: T | null;
 }

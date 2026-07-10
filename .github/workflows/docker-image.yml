@@ -6,13 +6,37 @@ on:
       - dev  
       - main
     paths:
-      - '**'                
-      - '!.env'   
-      - '!node_modules/**' 
+      - 'src/**'                
+      - 'test/**'
+      - 'package*.json'
+      - 'tsconfig*.json'
+      - 'nest-cli.json'
+      - '.github/workflows/**'
+      - 'Dockerfile'
+      - '.dockerignore'
+      - 'docker-compose.yml'
+      - 'docker-compose.prod.yml'
+      - '!**.md'
+      - '!.env'
+      - '!node_modules/**'
   pull_request:
     branches:
       - dev
       - main
+    paths:
+      - 'src/**'                
+      - 'test/**'
+      - 'package*.json'
+      - 'tsconfig*.json'
+      - 'nest-cli.json'
+      - '.github/workflows/**'
+      - 'Dockerfile'
+      - '.dockerignore'
+      - 'docker-compose.yml'
+      - 'docker-compose.prod.yml'
+      - '!**.md'
+      - '!.env'
+      - '!node_modules/**'
 
 jobs:
   test:
@@ -20,10 +44,10 @@ jobs:
     
     steps:
       - name: Checkout Code
-        uses: actions/checkout@v3
+        uses: actions/checkout@v4
 
       - name: Set up Node.js
-        uses: actions/setup-node@v3
+        uses: actions/setup-node@v4
         with:
           node-version: '20'
           cache: 'npm'
@@ -38,50 +62,70 @@ jobs:
         run: npm run test:cov
 
       - name: Upload Coverage Reports
-        uses: codecov/codecov-action@v3
+        uses: codecov/codecov-action@v4
         with:
           files: ./coverage/lcov.info
           flags: unittests
           name: codecov-umbrella
+          fail_ci_if_error: false
 
   build:
     runs-on: ubuntu-latest
     needs: test
     if: github.event_name == 'push'
+    outputs:
+      image-tag: ${{ steps.meta.outputs.tags }}
     
     steps:
       - name: Checkout Code
-        uses: actions/checkout@v3
+        uses: actions/checkout@v4
 
-      - name: Set up Node.js
-        uses: actions/setup-node@v3
+      - name: Set up QEMU
+        uses: docker/setup-qemu-action@v3
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Login to Docker Hub
+        uses: docker/login-action@v3
         with:
-          node-version: '20'
-          cache: 'npm'
+          username: ${{ secrets.DOCKER_USERNAME }}
+          password: ${{ secrets.DOCKER_PASSWORD }}
 
-      - name: Install Dependencies
-        run: npm ci
-
-      - name: Build Application
-        run: npm run build
-
-      - name: Upload Build Artifacts
-        uses: actions/upload-artifact@v3
+      - name: Extract metadata for Docker
+        id: meta
+        uses: docker/metadata-action@v5
         with:
-          name: dist
-          path: dist/
+          images: ${{ secrets.DOCKER_USERNAME }}/soulmate-backend
+          tags: |
+            type=ref,event=branch
+            type=sha,prefix={{branch}}-
+            type=raw,value=latest,enable={{is_default_branch}}
+
+      - name: Build and push Docker image
+        uses: docker/build-push-action@v5
+        with:
+          context: .
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+          target: production
 
   deploy:
     runs-on: ubuntu-latest
     needs: [test, build]
     if: github.event_name == 'push' && (github.ref == 'refs/heads/dev' || github.ref == 'refs/heads/main')
+    environment:
+      name: ${{ github.ref == 'refs/heads/main' && 'production' || 'development' }}
 
     steps:
       - name: Checkout Code
-        uses: actions/checkout@v3
+        uses: actions/checkout@v4
 
       - name: Set up SSH Key
-        uses: webfactory/ssh-agent@v0.7.0
+        uses: webfactory/ssh-agent@v0.9.0
         with:
           ssh-private-key: ${{ secrets.SSH_PRIVATE_KEY }}
 
@@ -92,26 +136,41 @@ jobs:
           chmod 600 ~/.ssh/known_hosts
 
       - name: Deploy to Server
+        env:
+          DOCKER_IMAGE: ${{ secrets.DOCKER_USERNAME }}/soulmate-backend:${{ github.ref_name }}
+          DOCKER_USERNAME: ${{ secrets.DOCKER_USERNAME }}
+          DOCKER_PASSWORD: ${{ secrets.DOCKER_PASSWORD }}
+          DEPLOY_REF: ${{ github.ref_name }}
         run: |
-          ssh -o StrictHostKeyChecking=no ubuntu@${{ secrets.EC2_HOST }} << 'EOF'
+          ssh -o StrictHostKeyChecking=yes ubuntu@${{ secrets.EC2_HOST }} << EOF
+            set -e
+
             cd ~/soulmate || git clone https://github.com/EternalSoulmate/soulmate_backend.git ~/soulmate
             cd ~/soulmate
             git fetch origin
-            git checkout ${GITHUB_REF_NAME}
-            git pull origin ${GITHUB_REF_NAME}
+            git checkout ${DEPLOY_REF}
+            git pull origin ${DEPLOY_REF}
 
-            # package.json 변경 여부 확인 후 필요할 때만 npm ci 실행
-            if [ -f package-lock.json ] && git diff --name-only HEAD~1 | grep -qE "package(-lock)?\.json"; then
-              npm ci
+            # .env 파일이 없으면 예제 파일 복사
+            if [ ! -f .env ] && [ -f .env.example ]; then
+              cp .env.example .env
             fi
 
-            # 컨테이너가 실행 중이면 중단하지 않고 바로 업데이트
-            docker-compose pull  # 최신 이미지 가져오기 (캐시 활용)
-            docker-compose up -d --build  # 컨테이너 실행 (필요한 부분만 빌드)
-            
+            # build 잡이 이미 빌드/푸시한 프로덕션 이미지를 그대로 사용한다 (서버에서 재빌드하지 않음)
+            echo "${DOCKER_PASSWORD}" | docker login -u "${DOCKER_USERNAME}" --password-stdin
+            export DOCKER_IMAGE=${DOCKER_IMAGE}
+            docker compose -f docker-compose.prod.yml pull
+
+            # 컨테이너 재시작
+            docker compose -f docker-compose.prod.yml up -d --force-recreate
+
             # 필요 없는 오래된 이미지 정리
             docker image prune -af
 
             # 컨테이너 상태 확인
-            docker-compose ps
+            docker compose -f docker-compose.prod.yml ps
+
+            # 헬스 체크
+            sleep 10
+            curl -f http://localhost:3000/ || exit 1
           EOF

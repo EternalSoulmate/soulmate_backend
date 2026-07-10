@@ -1,4 +1,5 @@
 import { Injectable } from '@nestjs/common';
+import { ResourceConflictException } from '../common/exceptions/base.exception';
 import { User } from '../common/databases/postgre/entity/user.entity';
 import { CreatingUserDto } from './dto/createUser';
 import { RedisConnection } from '../common/databases/redis/redisConnect';
@@ -23,13 +24,19 @@ export class UsersRepository {
     private readonly s3Connection: S3Connection,
   ) {}
 
-  async findUserById(id: string): Promise<User> {
-    const user = await this.userRepository.findOne({ where: { id } });
+  async findUserById(id: string): Promise<User | null> {
+    const user = await this.userRepository.findOne({
+      where: { id },
+      relations: { localAccount: true, socialAccount: true },
+    });
     return user;
   }
 
-  async findUserByEmail(email: string): Promise<User> {
-    const user = await this.userRepository.findOne({ where: { email } });
+  async findUserByEmail(email: string): Promise<User | null> {
+    const user = await this.userRepository.findOne({
+      where: { email },
+      relations: { localAccount: true, socialAccount: true },
+    });
     return user;
   }
 
@@ -78,17 +85,48 @@ export class UsersRepository {
     await this.userRepository.update({ email }, { isVerified });
   }
 
-  async updateUser(id: string, updateData: Partial<User>): Promise<User> {
-    const user = await this.userRepository.findOne({ where: { id } });
-    const updatedUser = this.userRepository.merge(user, updateData);
-    return this.userRepository.save(updatedUser);
+  async updateUser(id: string, updateData: Partial<User>, queryRunner?: QueryRunner): Promise<User> {
+    const manager = queryRunner ? queryRunner.manager : this.userRepository.manager;
+    const user = await manager.findOne(User, { where: { id } });
+    if (!user) {
+      throw new Error(`User not found: ${id}`);
+    }
+
+    // 낙관적 락: 조회 시점의 version과 다르면(동시 수정 발생) 업데이트를 거부한다.
+    const expectedVersion = user.version;
+    const merged = manager.merge(User, user, updateData);
+
+    const result = await manager
+      .createQueryBuilder(User, 'user', queryRunner)
+      .update(User)
+      .set({
+        name: merged.name,
+        profileImage: merged.profileImage,
+      })
+      .where('id = :id', { id })
+      .andWhere('version = :version', { version: expectedVersion })
+      .execute();
+
+    if (result.affected === 0) {
+      throw new ResourceConflictException('User', '다른 요청에 의해 이미 수정되었습니다. 다시 시도해주세요.');
+    }
+
+    const updatedUser = await manager.findOne(User, {
+      where: { id },
+      relations: { localAccount: true, socialAccount: true },
+    });
+    if (!updatedUser) {
+      throw new Error(`User not found after update: ${id}`);
+    }
+    return updatedUser;
   }
 
-  async softDeleteUser(id: string, reason?: string): Promise<void> {
+  async softDeleteUser(id: string, reason?: string, queryRunner?: QueryRunner): Promise<void> {
+    const manager = queryRunner ? queryRunner.manager : this.userRepository.manager;
     if (reason) {
-      await this.userRepository.update({ id }, { deleteReason: reason });
+      await manager.update(User, { id }, { deleteReason: reason });
     }
-    await this.userRepository.softDelete({ id });
+    await manager.softDelete(User, { id });
   }
 
   async setEmailVerificationCode(key: string, code: string): Promise<void> {
@@ -96,7 +134,7 @@ export class UsersRepository {
     const result = await redis.set(key, code, 'EX', 300);
   }
 
-  async getEmailVerificationCode(key: string): Promise<string> {
+  async getEmailVerificationCode(key: string): Promise<string | null> {
     const redis = this.redisConnection.getConnection();
     return redis.get(key);
   }
@@ -106,10 +144,11 @@ export class UsersRepository {
     await redis.del(key);
   }
 
-  async findUserByEmailWithDeleted(email: string): Promise<User> {
+  async findUserByEmailWithDeleted(email: string): Promise<User | null> {
     return this.userRepository.findOne({
       where: { email },
       withDeleted: true,
+      relations: { localAccount: true, socialAccount: true },
     });
   }
 
@@ -117,8 +156,10 @@ export class UsersRepository {
     await this.userRepository.restore({ id });
   }
 
-  async updateUserPassword(userId: string, hashedPassword: string): Promise<void> {
-    await this.localAuthRepository.update(
+  async updateUserPassword(userId: string, hashedPassword: string, queryRunner?: QueryRunner): Promise<void> {
+    const manager = queryRunner ? queryRunner.manager : this.localAuthRepository.manager;
+    await manager.update(
+      LocalAuth,
       { userId },
       { password: hashedPassword },
     );

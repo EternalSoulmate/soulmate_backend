@@ -34,7 +34,7 @@ import { Inject } from '@nestjs/common';
 @UsePipes(new ValidationPipe())
 export class VideoGateway implements OnGatewayConnection, OnGatewayDisconnect, OnGatewayInit {
   @WebSocketServer()
-  public server: Server; 
+  public server!: Server; 
 
   private readonly logger = new Logger(VideoGateway.name);
 
@@ -68,8 +68,14 @@ export class VideoGateway implements OnGatewayConnection, OnGatewayDisconnect, O
       }
 
       const payload = await this.jwtService.verifyToken(token);
+      if (payload.type !== 'access') {
+        this.logger.warn(`Non-access token used for socket connection: ${client.id}`);
+        client.emit('connection-error', { error: '인증 실패' });
+        client.disconnect();
+        return;
+      }
       client.data.user = payload; // Store user info in socket data
-      
+
       this.logger.log(`Client connected: ${client.id}, User: ${payload.id}`);
       client.emit('connection-established', { clientId: client.id, userId: payload.id });
       this.startHeartbeat(client);
@@ -80,15 +86,19 @@ export class VideoGateway implements OnGatewayConnection, OnGatewayDisconnect, O
     }
   }
 
-  handleDisconnect(client: Socket) {
+  async handleDisconnect(client: Socket) {
     this.logger.log(`Client disconnected: ${client.id}`);
     const sessionId = this.clientSessions.get(client.id);
     if (sessionId) {
       this.logger.log(`Cleaning up session ${sessionId} for disconnected client ${client.id}`);
-      this.videoService.stopVideoStream({
-        sessionId,
-        userId: 'unknown',
-      });
+      try {
+        await this.videoService.stopVideoStream({
+          sessionId,
+          userId: client.data.user?.id ?? 'unknown',
+        });
+      } catch (error) {
+        this.logger.error(`연결 종료 시 세션 정리 실패 (${sessionId}): ${error}`);
+      }
       this.clientSessions.delete(client.id);
     }
     this.stopHeartbeat(client);
@@ -138,6 +148,15 @@ export class VideoGateway implements OnGatewayConnection, OnGatewayDisconnect, O
     @ConnectedSocket() client: Socket,
   ) {
     try {
+      if (startStreamDto.userId !== client.data.user?.id) {
+        this.logger.warn(`userId 스푸핑 시도: 소켓 인증 사용자 ${client.data.user?.id}, 요청 userId ${startStreamDto.userId}`);
+        client.emit('video-stream-error', {
+          sessionId: startStreamDto.sessionId,
+          error: '인증된 사용자와 요청 userId가 일치하지 않습니다.',
+        });
+        return;
+      }
+
       const metadata = await this.videoService.startVideoStream(startStreamDto);
       this.clientSessions.set(client.id, startStreamDto.sessionId);
 
@@ -149,7 +168,7 @@ export class VideoGateway implements OnGatewayConnection, OnGatewayDisconnect, O
         status: VideoStreamStatus.CONNECTED,
       });
 
-      client.broadcast.emit('new-video-stream', {
+      client.to(startStreamDto.sessionId).emit('new-video-stream', {
         sessionId: startStreamDto.sessionId,
         userId: startStreamDto.userId,
       });
@@ -208,7 +227,7 @@ export class VideoGateway implements OnGatewayConnection, OnGatewayDisconnect, O
     try {
       await this.videoService.processVideoFrame(frameDto);
 
-      client.broadcast.emit('video-frame-display', {
+      client.to(frameDto.sessionId).emit('video-frame-display', {
         sessionId: frameDto.sessionId,
         frameId: frameDto.frameId,
         frameData: frameDto.frameData,
@@ -231,6 +250,15 @@ export class VideoGateway implements OnGatewayConnection, OnGatewayDisconnect, O
     @ConnectedSocket() client: Socket,
   ) {
     try {
+      if (stopStreamDto.userId !== client.data.user?.id) {
+        this.logger.warn(`userId 스푸핑 시도: 소켓 인증 사용자 ${client.data.user?.id}, 요청 userId ${stopStreamDto.userId}`);
+        client.emit('video-stream-error', {
+          sessionId: stopStreamDto.sessionId,
+          error: '인증된 사용자와 요청 userId가 일치하지 않습니다.',
+        });
+        return;
+      }
+
       await this.videoService.stopVideoStream(stopStreamDto);
       this.clientSessions.delete(client.id);
 
@@ -241,7 +269,7 @@ export class VideoGateway implements OnGatewayConnection, OnGatewayDisconnect, O
         status: VideoStreamStatus.STOPPED,
       });
 
-      client.broadcast.emit('video-stream-ended', {
+      client.to(stopStreamDto.sessionId).emit('video-stream-ended', {
         sessionId: stopStreamDto.sessionId,
       });
 

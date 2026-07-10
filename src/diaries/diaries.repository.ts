@@ -12,8 +12,13 @@ export class DiariesRepository {
     private readonly diariesRepository: Repository<Diary>,
   ) {}
 
-  async findDiaries(): Promise<Diary[]> {
-    const diaries = await this.diariesRepository.find();
+  async findDiaries(userId: string, page: number, limit: number): Promise<Diary[]> {
+    const diaries = await this.diariesRepository.find({
+      where: { user: { id: userId } },
+      order: { date: 'DESC' },
+      skip: (page - 1) * limit,
+      take: limit,
+    });
     return diaries;
   }
 
@@ -22,7 +27,7 @@ export class DiariesRepository {
     year: number,
     month: number,
     date: number,
-  ): Promise<Diary> {
+  ): Promise<Diary | null> {
 
     // UTC 기준 날짜 계산 (타임존 문제 해결)
     const startOfDay = new Date(Date.UTC(year, month - 1, date, 0, 0, 0, 0));
@@ -65,14 +70,14 @@ export class DiariesRepository {
     return diary;
   }
 
-  async findDiaryById(id: number): Promise<Diary> {
+  async findDiaryById(id: number): Promise<Diary | null> {
     const diary = await this.diariesRepository.findOne({
       where: { id },
     });
     return diary;
   }
 
-  async findTodaysDiary(userId: string): Promise<Diary> {
+  async findTodaysDiary(userId: string): Promise<Diary | null> {
     const today = new Date();
 
     // UTC 기준 오늘 날짜 계산
@@ -112,7 +117,7 @@ export class DiariesRepository {
 
   async updateDiary(
     id: number,
-    todayDiary,
+    todayDiary: string,
   ): Promise<UpdateResult> {
     const diary = this.diariesRepository.update(id, {
       todayDiary: todayDiary,
@@ -129,7 +134,6 @@ export class DiariesRepository {
 
   async deleteDiary(id: number): Promise<number> {
     const diary = await this.diariesRepository.delete(id);
-    const affected = diary.affected;
-    return affected;
+    return diary.affected ?? 0;
   }
 }

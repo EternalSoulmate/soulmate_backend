@@ -45,6 +45,12 @@ export class UnsupportedProviderException extends AuthException {
   }
 }
 
+export class EmailRequiredException extends AuthException {
+  constructor() {
+    super('이메일 로그인에는 이메일이 필요합니다.', HttpStatus.BAD_REQUEST);
+  }
+}
+
 export class KakaoLoginException extends SocialProfileException {
   constructor(message?: string) {
     super(

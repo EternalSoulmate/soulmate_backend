@@ -1,6 +1,6 @@
-import { PutObjectCommand, S3Client, S3ClientConfig } from "@aws-sdk/client-s3";
-import { DatabaseConnection } from "../database.interface";
-import { Injectable, Logger, OnModuleDestroy, OnModuleInit } from "@nestjs/common";
+import { PutObjectCommand, S3Client, S3ClientConfig } from '@aws-sdk/client-s3';
+import { DatabaseConnection } from '../database.interface';
+import { Injectable, Logger, OnModuleDestroy, OnModuleInit } from '@nestjs/common';
 
 type S3Config = S3ClientConfig;
 
@@ -13,11 +13,20 @@ export class S3Connection implements DatabaseConnection<S3Client>, OnModuleInit,
   private readonly logger = new Logger(S3Connection.name);
 
   constructor() {
+    const accessKeyId = process.env.AWS_ACCESS_KEY_ID;
+    const secretAccessKey = process.env.AWS_SECRET_ACCESS_KEY;
+
+    if (!accessKeyId || !secretAccessKey) {
+      throw new Error(
+        'Missing required environment variables: AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY',
+      );
+    }
+
     this.config = {
       region: process.env.AWS_REGION || 'ap-northeast-2',
       credentials: {
-        accessKeyId: process.env.AWS_ACCESS_KEY_ID,
-        secretAccessKey: process.env.AWS_SECRET_ACCESS_KEY,
+        accessKeyId,
+        secretAccessKey,
       },
     };
   }
@@ -61,7 +70,7 @@ export class S3Connection implements DatabaseConnection<S3Client>, OnModuleInit,
       process.env.AWS_S3_BUCKET_NAME || process.env.S3_BUCKET_NAME;
     if (!bucketName) {
       throw new Error(
-        "S3 bucket is not configured. Set AWS_S3_BUCKET_NAME or S3_BUCKET_NAME.",
+        'S3 bucket is not configured. Set AWS_S3_BUCKET_NAME or S3_BUCKET_NAME.',
       );
     }
 
