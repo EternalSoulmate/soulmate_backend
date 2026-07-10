@@ -4,10 +4,10 @@ import {
   IsOptional,
   IsString,
   IsNumber,
+  IsUrl,
   ValidateNested,
   IsArray,
-  Matches,
-  IsDate, // 💡 [추가]
+  IsDate,
 } from 'class-validator';
 import { Transform, Type } from 'class-transformer';
 import { EmotionData } from 'src/common/databases/postgre/entity/diary.entity';
@@ -44,11 +44,11 @@ export class CreateDiaryDto {
   @IsOptional()
     isPublic?: boolean;
 
-  @IsString()
+  @IsUrl()
   @IsOptional()
     image?: string;
 
-  @IsString()
+  @IsUrl()
   @IsOptional()
     singURL?: string;
 

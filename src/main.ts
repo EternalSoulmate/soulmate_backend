@@ -13,6 +13,7 @@ import { BullAdapter } from '@bull-board/api/bullAdapter';
 import { ExpressAdapter } from '@bull-board/express';
 import { getQueueToken } from '@nestjs/bull';
 import { getIntEnv } from './common/config/env.util';
+import { VideoService } from './socket/video/video.service';
 
 process.env.TZ = process.env.TZ || 'Asia/Seoul';
 
@@ -112,13 +113,9 @@ async function bootstrap() {
       try {
         // 비디오 서비스 정리 (활성 세션 종료)
         try {
-          const videoService = app.get('VideoService');
-          if (videoService && typeof videoService.cleanupAllSessions === 'function') {
-            await videoService.cleanupAllSessions();
-            console.log('All video sessions cleaned up');
-          } else {
-            console.log('VideoService not available or cleanup method missing');
-          }
+          const videoService = app.get(VideoService);
+          await videoService.cleanupAllSessions();
+          console.log('All video sessions cleaned up');
         } catch (error) {
           console.error('Error during video session cleanup:', error);
         }
@@ -143,4 +140,8 @@ async function bootstrap() {
   process.on('SIGTERM', () => gracefulShutdown('SIGTERM'));
   process.on('SIGINT', () => gracefulShutdown('SIGINT'));
 }
-bootstrap();
+
+bootstrap().catch((error) => {
+  console.error('Failed to bootstrap application:', error);
+  process.exit(1);
+});

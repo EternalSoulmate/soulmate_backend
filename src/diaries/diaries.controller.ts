@@ -13,6 +13,8 @@ import { DiariesService } from './diaries.service';
 import { diariesSwagger } from './diaries.swagger';
 import { ApiTags } from '@nestjs/swagger';
 import { CreateDiaryDto } from './dto/createDiary.dto';
+import { UpdateDiaryReqDto } from './dto/updateDiary.dto';
+import { GetDiariesQueryDto, GetDiaryByMonthQueryDto, GetDiaryByDateQueryDto } from './dto/getDiariesQuery.dto';
 import { UpdateResult } from 'typeorm';
 import { Diary, EmotionData } from 'src/common/databases/postgre/entity/diary.entity';
 import { User } from 'src/common/databases/postgre/entity/user.entity';
@@ -28,12 +30,9 @@ export class DiariesController {
   @diariesSwagger.getDiaries()
   async getDiaries(
     @GetUser('id') userId: string,
-      @Query('page') page?: string,
-      @Query('limit') limit?: string,
+      @Query() query: GetDiariesQueryDto,
   ): Promise<Diary[]> {
-    const pageNumber = page ? parseInt(page, 10) : 1;
-    const limitNumber = limit ? parseInt(limit, 10) : 20;
-    return this.diariesService.getDiaries(userId, pageNumber, limitNumber);
+    return this.diariesService.getDiaries(userId, query.page ?? 1, query.limit ?? 20);
   }
 
   @Get('user')
@@ -46,25 +45,18 @@ export class DiariesController {
   @diariesSwagger.getDiaryByDate()
   async getDiaryByDate(
     @GetUser() user: User,
-      @Query('year') year: string,
-      @Query('month') month: string,
+      @Query() query: GetDiaryByMonthQueryDto,
   ): Promise<{ date: Date, emotionData: EmotionData[] }[]> {
-    const yearNumber = parseInt(year);
-    const monthNumber = parseInt(month);
-    return this.diariesService.getDiaryByMonth(user.id, yearNumber, monthNumber);
+    return this.diariesService.getDiaryByMonth(user.id, query.year, query.month);
   }
 
-  @Get('date')// 해당 날짜의 상세 정보 싹다 출력
+  @Get('date') // 해당 날짜의 상세 정보 싹다 출력
+  @diariesSwagger.getDiaryByDateDetail()
   async getDiaryByDateMonth(
     @GetUser() user: User,
-      @Query('year') year: string,
-      @Query('month') month: string,
-      @Query('date') date: string,
+      @Query() query: GetDiaryByDateQueryDto,
   ): Promise<Diary> {
-    const yearNumber = parseInt(year);
-    const monthNumber = parseInt(month);
-    const dateNumber = parseInt(date);
-    return this.diariesService.getDiaryByDate(user.id, yearNumber, monthNumber, dateNumber);
+    return this.diariesService.getDiaryByDate(user.id, query.year, query.month, query.date);
   }
 
   @Post()
@@ -81,9 +73,9 @@ export class DiariesController {
   async updateDiary(
     @GetUser('id') userId: string,
       @Param('id') id: number,
-      @Body('todayDiary') todayDiary: string,
+      @Body() updateDiaryDto: UpdateDiaryReqDto,
   ): Promise<UpdateResult> {
-    return this.diariesService.updateDiary(id, userId, todayDiary);
+    return this.diariesService.updateDiary(id, userId, updateDiaryDto.todayDiary);
   }
 
   @Delete(':id')

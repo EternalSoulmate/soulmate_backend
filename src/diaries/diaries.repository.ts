@@ -1,7 +1,6 @@
 import { Between, Repository, UpdateResult } from 'typeorm';
 import { Diary, EmotionData } from 'src/common/databases/postgre/entity/diary.entity';
 import { CreateDiaryDto } from './dto/createDiary.dto';
-import { getDateDto } from './dto/getDiaryByDate.dto';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Injectable } from '@nestjs/common';
 

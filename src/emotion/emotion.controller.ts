@@ -1,4 +1,4 @@
-import { Controller, Delete, Get, Post, Patch, Query, Body, UseGuards } from '@nestjs/common';
+import { Controller, Delete, Get, Post, Patch, Param, ParseIntPipe, Body, UseGuards } from '@nestjs/common';
 import { EmotionService } from './emotion.service';
 import { CreateEmotionDto } from './dto/create.dto';
 import { UpdateEmotionDto } from './dto/update.dto';
@@ -22,12 +22,15 @@ export class EmotionController {
   }
 
   @Patch(':id')
-  async updateEmotion(@Query() emotionId: number, @Body() updateEmotionDto: UpdateEmotionDto) {
+  async updateEmotion(
+  @Param('id', ParseIntPipe) emotionId: number,
+    @Body() updateEmotionDto: UpdateEmotionDto,
+  ) {
     return this.emotionService.updateEmotion(emotionId, updateEmotionDto);
   }
 
   @Delete(':id')
-  async deleteEmotion(@Query() emotionId: number) {
+  async deleteEmotion(@Param('id', ParseIntPipe) emotionId: number) {
     return this.emotionService.deleteEmotion(emotionId);
   }
 }

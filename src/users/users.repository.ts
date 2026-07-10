@@ -131,7 +131,7 @@ export class UsersRepository {
 
   async setEmailVerificationCode(key: string, code: string): Promise<void> {
     const redis = this.redisConnection.getConnection();
-    const result = await redis.set(key, code, 'EX', 300);
+    await redis.set(key, code, 'EX', 300);
   }
 
   async getEmailVerificationCode(key: string): Promise<string | null> {

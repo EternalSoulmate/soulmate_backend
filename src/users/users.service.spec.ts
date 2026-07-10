@@ -44,7 +44,9 @@ describe('UsersService', () => {
     runInTransaction: jest.fn(),
   };
 
-  const mockS3Connection = {};
+  const mockS3Connection = {
+    saveUserImage: jest.fn(),
+  };
 
   const mockRedis = {
     get: jest.fn(),
@@ -178,6 +180,45 @@ describe('UsersService', () => {
         NotGetProviderException,
       );
     });
+
+    it('rejects an invalid email format', async () => {
+      await expect(
+        usersService.createUser(
+          { ...localUserDto, email: 'not-an-email' } as never,
+          undefined,
+          { password: localUserDto.password },
+        ),
+      ).rejects.toThrow(UnauthorizedAccessException);
+      expect(mockUsersRepository.findUserByEmail).not.toHaveBeenCalled();
+    });
+
+    it('rejects a password that fails the policy check', async () => {
+      mockUsersRepository.findUserByEmail.mockResolvedValue(null);
+
+      await expect(
+        usersService.createUser(localUserDto, undefined, { password: 'short' }),
+      ).rejects.toThrow(UnauthorizedAccessException);
+      expect(mockUsersRepository.createUser).not.toHaveBeenCalled();
+    });
+
+    it('falls back to the default profile image when S3 upload fails', async () => {
+      mockS3Connection.saveUserImage.mockRejectedValue(new Error('s3 down'));
+      mockUsersRepository.findUserByEmail.mockResolvedValue(null);
+      mockUsersRepository.createUser.mockResolvedValue({
+        id: faker.string.uuid(),
+        email: localUserDto.email,
+        name: localUserDto.name,
+        profileImage: 'https://defaultImage.png',
+      });
+
+      const result = await usersService.createUser(
+        localUserDto,
+        { originalname: 'a.png' } as never,
+        { password: localUserDto.password },
+      );
+
+      expect(result.data.profileImage).toBe('https://defaultImage.png');
+    });
   });
 
   describe('updateUser', () => {
@@ -268,6 +309,20 @@ describe('UsersService', () => {
         usersService.updateUser('missing-user', {} as never),
       ).rejects.toThrow(ResourceNotFoundException);
     });
+
+    it('rejects a newPassword without the required currentPassword', async () => {
+      mockUsersRepository.findUserById.mockResolvedValue({
+        id: 'user-1',
+        localAccount: { password: 'hash' },
+      });
+
+      await expect(
+        usersService.updateUser('user-1', {
+          newPassword: 'NewP@ssword123',
+        } as never),
+      ).rejects.toThrow(UnauthorizedAccessException);
+      expect(mockUsersRepository.updateUserPassword).not.toHaveBeenCalled();
+    });
   });
 
   describe('changePassword', () => {
@@ -303,6 +358,25 @@ describe('UsersService', () => {
         'hashed-password',
       );
     });
+
+    it('throws ResourceNotFoundException when the user does not exist', async () => {
+      mockUsersRepository.findUserById.mockResolvedValue(null);
+
+      await expect(
+        usersService.changePassword('missing-user', 'a', 'NewP@ssword123'),
+      ).rejects.toThrow(ResourceNotFoundException);
+    });
+
+    it('rejects a social-only account with no localAccount', async () => {
+      mockUsersRepository.findUserById.mockResolvedValue({
+        id: 'user-1',
+        localAccount: undefined,
+      });
+
+      await expect(
+        usersService.changePassword('user-1', 'a', 'NewP@ssword123'),
+      ).rejects.toThrow(UnauthorizedAccessException);
+    });
   });
 
   describe('softDeleteUser', () => {
@@ -335,8 +409,44 @@ describe('UsersService', () => {
       verificationCode: 'ABCD1234',
     };
 
+    it('rejects when no verification code is supplied', async () => {
+      await expect(
+        usersService.restoreUser({ ...restoreDto, verificationCode: undefined } as never),
+      ).rejects.toThrow(UnauthorizedAccessException);
+      expect(mockUsersRepository.getEmailVerificationCode).not.toHaveBeenCalled();
+    });
+
     it('rejects when the verification code does not match', async () => {
       mockUsersRepository.getEmailVerificationCode.mockResolvedValue('WRONGCODE');
+
+      await expect(usersService.restoreUser(restoreDto as never)).rejects.toThrow(
+        UnauthorizedAccessException,
+      );
+    });
+
+    it('rejects when no deleted user matches the email', async () => {
+      mockUsersRepository.getEmailVerificationCode.mockResolvedValue(
+        restoreDto.verificationCode,
+      );
+      mockUsersRepository.findUserByEmailWithDeleted.mockResolvedValue(null);
+
+      await expect(usersService.restoreUser(restoreDto as never)).rejects.toThrow(
+        ResourceNotFoundException,
+      );
+    });
+
+    it('rejects when the password does not match', async () => {
+      const storedHash = await bcrypt.hash(
+        createHash('sha256').update('some-other-password').digest('hex'),
+        4,
+      );
+      mockUsersRepository.getEmailVerificationCode.mockResolvedValue(
+        restoreDto.verificationCode,
+      );
+      mockUsersRepository.findUserByEmailWithDeleted.mockResolvedValue({
+        id: 'user-1',
+        localAccount: { password: storedHash },
+      });
 
       await expect(usersService.restoreUser(restoreDto as never)).rejects.toThrow(
         UnauthorizedAccessException,
@@ -430,6 +540,176 @@ describe('UsersService', () => {
       await expect(
         usersService.verifyEmailVerificationCode('test@example.com', 'WRONGONE'),
       ).rejects.toThrow(UnauthorizedAccessException);
+    });
+
+    it('rejects a malformed (wrong length) verification code without hitting the repository', async () => {
+      await expect(
+        usersService.verifyEmailVerificationCode('test@example.com', 'short'),
+      ).rejects.toThrow(UnauthorizedAccessException);
+      expect(mockUsersRepository.getEmailVerificationCode).not.toHaveBeenCalled();
+    });
+
+    it('rejects when no verification code is on record (expired)', async () => {
+      mockUsersRepository.getEmailVerificationCode.mockResolvedValue(null);
+
+      await expect(
+        usersService.verifyEmailVerificationCode('test@example.com', 'ABCD1234'),
+      ).rejects.toThrow(UnauthorizedAccessException);
+    });
+
+    it('still sends the code when the Redis rate-limit check itself fails (degraded mode)', async () => {
+      mockRedis.get.mockRejectedValue(new Error('redis down'));
+
+      const result = await usersService.sendEmailVerificationCode('test@example.com');
+
+      expect(result.success).toBe(true);
+      expect(mockEmailService.sendEmail).toHaveBeenCalled();
+    });
+  });
+
+  describe('requestPasswordReset', () => {
+    it('returns success without leaking whether the account exists', async () => {
+      mockRedis.get.mockResolvedValue(null);
+      mockUsersRepository.findUserByEmail.mockResolvedValue(null);
+
+      const result = await usersService.requestPasswordReset('ghost@example.com');
+
+      expect(result.success).toBe(true);
+      expect(mockEmailService.sendEmail).not.toHaveBeenCalled();
+    });
+
+    it('returns success without sending an email for a social-only account', async () => {
+      mockRedis.get.mockResolvedValue(null);
+      mockUsersRepository.findUserByEmail.mockResolvedValue({
+        id: 'user-1',
+        localAccount: undefined,
+      });
+
+      const result = await usersService.requestPasswordReset('social@example.com');
+
+      expect(result.success).toBe(true);
+      expect(mockEmailService.sendEmail).not.toHaveBeenCalled();
+    });
+
+    it('rejects while rate limited', async () => {
+      mockRedis.get.mockResolvedValue('1');
+
+      await expect(
+        usersService.requestPasswordReset('test@example.com'),
+      ).rejects.toThrow(UnauthorizedAccessException);
+      expect(mockUsersRepository.findUserByEmail).not.toHaveBeenCalled();
+    });
+
+    it('generates a reset token, stores it in Redis, and emails the reset link for a local account', async () => {
+      mockRedis.get.mockResolvedValue(null);
+      mockUsersRepository.findUserByEmail.mockResolvedValue({
+        id: 'user-1',
+        localAccount: { password: 'hash' },
+      });
+
+      const result = await usersService.requestPasswordReset('test@example.com');
+
+      expect(result.success).toBe(true);
+      expect(mockRedis.set).toHaveBeenCalledWith(
+        expect.stringMatching(/^password-reset:/),
+        'user-1',
+        'EX',
+        15 * 60,
+      );
+      expect(mockEmailService.sendEmail).toHaveBeenCalled();
+    });
+  });
+
+  describe('resetPassword', () => {
+    it('resets the password when the token is valid', async () => {
+      mockRedis.get.mockResolvedValue('user-1');
+      mockUsersRepository.findUserById.mockResolvedValue({
+        id: 'user-1',
+        localAccount: { password: 'old-hash' },
+      });
+
+      const result = await usersService.resetPassword('valid-token', 'NewP@ssword123');
+
+      expect(result.success).toBe(true);
+      expect(mockUsersRepository.updateUserPassword).toHaveBeenCalledWith(
+        'user-1',
+        'hashed-password',
+      );
+      expect(mockRedis.del).toHaveBeenCalledWith('password-reset:valid-token');
+    });
+
+    it('rejects an invalid or expired token', async () => {
+      mockRedis.get.mockResolvedValue(null);
+
+      await expect(
+        usersService.resetPassword('bad-token', 'NewP@ssword123'),
+      ).rejects.toThrow(UnauthorizedAccessException);
+    });
+
+    it('rejects when the tracked user no longer exists', async () => {
+      mockRedis.get.mockResolvedValue('user-1');
+      mockUsersRepository.findUserById.mockResolvedValue(null);
+
+      await expect(
+        usersService.resetPassword('valid-token', 'NewP@ssword123'),
+      ).rejects.toThrow(UnauthorizedAccessException);
+    });
+
+    it('wraps a Redis failure as UnauthorizedAccessException', async () => {
+      mockRedis.get.mockRejectedValue(new Error('redis down'));
+
+      await expect(
+        usersService.resetPassword('valid-token', 'NewP@ssword123'),
+      ).rejects.toThrow(UnauthorizedAccessException);
+    });
+  });
+
+  describe('BaseService thin wrappers', () => {
+    it('findById delegates to the repository', async () => {
+      mockUsersRepository.findUserById.mockResolvedValue({ id: 'user-1' });
+
+      await expect(usersService.findById('user-1')).resolves.toEqual({ id: 'user-1' });
+    });
+
+    it('findAll always returns an empty array (not implemented for UsersService)', async () => {
+      await expect(usersService.findAll()).resolves.toEqual([]);
+    });
+
+    // BaseService의 추상 계약(create/update/delete/findAll)을 만족시키기 위해 존재하는 래퍼다.
+    // create()는 CreateUserReqDto만 그대로 createUser()에 전달하는데, 실제 회원가입 흐름
+    // (컨트롤러)은 항상 local/social 인자를 채운 createUser()를 직접 호출하고 이 create()는
+    // 호출하지 않는다 — 즉 여기로 들어오면 provider 정보가 없어 항상 예외가 난다.
+    it('create always throws NotGetProviderException since CreateUserReqDto carries no local/social auth info', async () => {
+      await expect(
+        usersService.create({ ...localUserDto, password: localUserDto.password } as never),
+      ).rejects.toThrow(NotGetProviderException);
+    });
+
+    it('update delegates to updateUser and re-fetches the persisted entity', async () => {
+      mockUsersRepository.findUserById
+        .mockResolvedValueOnce({ id: 'user-1', localAccount: undefined })
+        .mockResolvedValueOnce({ id: 'user-1', name: 'New Name' });
+      mockUsersRepository.updateUser.mockResolvedValue({
+        email: 'a@example.com',
+        name: 'New Name',
+        profileImage: null,
+      });
+
+      const result = await usersService.update('user-1', { name: 'New Name' } as never);
+
+      expect(result).toEqual({ id: 'user-1', name: 'New Name' });
+    });
+
+    it('delete delegates to softDeleteUser', async () => {
+      mockUsersRepository.findUserById.mockResolvedValue({ id: 'user-1' });
+
+      await usersService.delete('user-1');
+
+      expect(mockUsersRepository.softDeleteUser).toHaveBeenCalledWith(
+        'user-1',
+        '회원 탈퇴',
+        expect.anything(),
+      );
     });
   });
 });

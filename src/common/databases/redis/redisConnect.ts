@@ -86,12 +86,15 @@ export class RedisConnection implements OnModuleInit, OnModuleDestroy {
   }
 
   getConnection(): Redis {
+    // connect()는 비동기(onModuleInit에서 await됨)인데 이 메서드는 동기 시그니처라서,
+    // 과거엔 초기화가 끝나기 전에 호출되면 반환 타입이 `Redis`라고 선언해놓고도
+    // 실제로는 undefined를 반환해 호출부에서 알아보기 힘든 "Cannot read
+    // properties of undefined" 에러로 이어질 수 있었다. 조용히 undefined를
+    // 반환하는 대신 원인이 분명한 에러를 즉시 던진다.
     if (!this.connection) {
-      this.logger.warn('Redis connection not initialized, attempting to connect');
-      // 비동기 연결을 기다리지 않고 연결 시도
-      this.connect().catch(err => {
-        this.logger.error('Failed to connect to Redis:', err);
-      });
+      throw new Error(
+        'RedisConnection: connection is not initialized yet. getConnection()이 onModuleInit 완료 전에 호출되었습니다.',
+      );
     }
     return this.connection;
   }

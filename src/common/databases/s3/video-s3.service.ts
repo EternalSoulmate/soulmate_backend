@@ -122,37 +122,60 @@ export class VideoS3Service {
 
   private async deleteSessionObjects(sessionId: string, objectType: 'segments' | 'frames'): Promise<void> {
     const prefix = `video/${sessionId}/${objectType}/`;
-    
-    try {
-      const listCommand = new ListObjectsV2Command({
-        Bucket: this.bucketName,
-        Prefix: prefix,
-      });
 
-      const response = await this.s3Client.send(listCommand);
-      
-      if (response.Contents && response.Contents.length > 0) {
-        const deleteKeys = response.Contents.map(obj => ({ Key: obj.Key }));
-        
-        if (deleteKeys.length > 0) {
-          const deleteCommand = new DeleteObjectsCommand({
-            Bucket: this.bucketName,
-            Delete: {
-              Objects: deleteKeys,
-              Quiet: false,
-            },
-          });
-          
-          const deleteResponse = await this.s3Client.send(deleteCommand);
-          this.logger.debug(`Deleted ${deleteKeys.length} ${objectType} for session ${sessionId}`);
-          
-          if (deleteResponse.Errors && deleteResponse.Errors.length > 0) {
-            this.logger.warn(`Some objects failed to delete: ${JSON.stringify(deleteResponse.Errors)}`);
+    try {
+      // ListObjectsV2는 한 번에 최대 1000개까지만 반환한다. 화상통화 세션은
+      // 초 단위로 프레임을 계속 업로드하므로 세션당 객체 수가 쉽게 1000개를
+      // 넘을 수 있어, IsTruncated/ContinuationToken으로 전체를 순회해야
+      // 나머지가 S3에 orphan으로 영구히 남는 걸 막을 수 있다.
+      const allKeys: { Key: string }[] = [];
+      let continuationToken: string | undefined;
+
+      do {
+        const listCommand = new ListObjectsV2Command({
+          Bucket: this.bucketName,
+          Prefix: prefix,
+          ContinuationToken: continuationToken,
+        });
+
+        const response = await this.s3Client.send(listCommand);
+        if (response.Contents) {
+          for (const obj of response.Contents) {
+            if (obj.Key) {
+              allKeys.push({ Key: obj.Key });
+            }
           }
         }
-      } else {
+        continuationToken = response.IsTruncated ? response.NextContinuationToken : undefined;
+      } while (continuationToken);
+
+      if (allKeys.length === 0) {
         this.logger.debug(`No ${objectType} found for session ${sessionId}`);
+        return;
       }
+
+      // DeleteObjectsCommand도 한 번에 최대 1000개까지만 처리하므로 배치로 나눠서 삭제한다.
+      const BATCH_SIZE = 1000;
+      let deletedCount = 0;
+      for (let i = 0; i < allKeys.length; i += BATCH_SIZE) {
+        const batch = allKeys.slice(i, i + BATCH_SIZE);
+        const deleteCommand = new DeleteObjectsCommand({
+          Bucket: this.bucketName,
+          Delete: {
+            Objects: batch,
+            Quiet: false,
+          },
+        });
+
+        const deleteResponse = await this.s3Client.send(deleteCommand);
+        deletedCount += batch.length;
+
+        if (deleteResponse.Errors && deleteResponse.Errors.length > 0) {
+          this.logger.warn(`Some objects failed to delete: ${JSON.stringify(deleteResponse.Errors)}`);
+        }
+      }
+
+      this.logger.debug(`Deleted ${deletedCount} ${objectType} for session ${sessionId}`);
     } catch (error) {
       this.logger.error(`Failed to delete ${objectType} for session ${sessionId}: ${error}`);
       throw error;

@@ -10,6 +10,12 @@ import {
 import { BaseResDto } from '../../common/dto/baseRes.dto';
 import { ApiProperty } from '@nestjs/swagger';
 import { Provider } from 'src/common/databases/postgre/entity/socialAuth.entity';
+import {
+  PASSWORD_MAX_LENGTH,
+  PASSWORD_MIN_LENGTH,
+  PASSWORD_POLICY_MESSAGE,
+  PASSWORD_REGEX,
+} from 'src/common/validators/password.policy';
 
 export class CreateUserReqDto {
   @IsEmail()
@@ -41,11 +47,9 @@ export class CreateSocialUserReqDto extends CreateUserReqDto {
 
 export class CreateLocalUserReqDto extends CreateUserReqDto {
   @IsString()
-  @MinLength(8, { message: '비밀번호는 최소 8자 이상이어야 합니다.' })
-  @MaxLength(15, { message: '비밀번호는 최대 15자까지 가능합니다.' })
-  @Matches(/^(?=.*[A-Za-z])(?=.*\d)(?=.*[!@#$%^&*()_+[\]{};':"\\|,.<>/?]).*$/, {
-    message: '비밀번호는 영문, 숫자, 특수문자를 포함해야 합니다.',
-  })
+  @MinLength(PASSWORD_MIN_LENGTH, { message: `비밀번호는 최소 ${PASSWORD_MIN_LENGTH}자 이상이어야 합니다.` })
+  @MaxLength(PASSWORD_MAX_LENGTH, { message: `비밀번호는 최대 ${PASSWORD_MAX_LENGTH}자까지 가능합니다.` })
+  @Matches(PASSWORD_REGEX, { message: PASSWORD_POLICY_MESSAGE })
   @IsNotEmpty({ message: '비밀번호는 필수입니다.' })
     password!: string;
 }

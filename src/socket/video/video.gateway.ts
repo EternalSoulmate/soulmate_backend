@@ -7,20 +7,38 @@ import {
   OnGatewayConnection,
   OnGatewayDisconnect,
   OnGatewayInit,
+  WsException,
 } from '@nestjs/websockets';
 import { Server, Socket } from 'socket.io';
-import { Logger, UsePipes, ValidationPipe, UnauthorizedException } from '@nestjs/common';
+import { DefaultEventsMap } from 'socket.io/dist/typed-events';
+import { Logger, UsePipes, UseFilters, ValidationPipe, ValidationError } from '@nestjs/common';
 import { VideoService } from './video.service';
-import { 
-  StartVideoStreamDto, 
-  VideoFrameDto, 
+import {
+  StartVideoStreamDto,
+  VideoFrameDto,
   StopVideoStreamDto,
-  VideoStreamStatusDto, 
 } from './dto/video.dto';
 import { VideoStreamStatus } from './type/video.types';
 import { AudioFrameDto } from './dto/video.dto';
 import { IJwtService } from '../../auth/service/auth.service.interface';
 import { Inject } from '@nestjs/common';
+import { WsValidationExceptionFilter } from './ws-validation-exception.filter';
+import { VerifyTokenPayload } from '../../auth/dto/verifyTocken.dto';
+
+// socket.io의 Socket.data는 기본적으로 any라서, handleConnection에서 저장한
+// JWT payload(client.data.user)를 어디서 읽든 타입 체크 없이 통과되고 있었다.
+// SocketData 제네릭을 명시해 client.data.user의 실제 타입을 강제한다.
+interface VideoSocketData {
+  user?: VerifyTokenPayload;
+}
+type VideoSocket = Socket<DefaultEventsMap, DefaultEventsMap, DefaultEventsMap, VideoSocketData>;
+
+function formatValidationErrors(errors: ValidationError[]): string {
+  return errors
+    .map((err) => Object.values(err.constraints ?? {}).join(', '))
+    .filter(Boolean)
+    .join('; ') || '유효하지 않은 요청입니다.';
+}
 
 @WebSocketGateway({
   namespace: '/video',
@@ -31,7 +49,10 @@ import { Inject } from '@nestjs/common';
   pingTimeout: 60000,
   pingInterval: 25000,
 })
-@UsePipes(new ValidationPipe())
+@UsePipes(new ValidationPipe({
+  exceptionFactory: (errors) => new WsException(formatValidationErrors(errors)),
+}))
+@UseFilters(new WsValidationExceptionFilter())
 export class VideoGateway implements OnGatewayConnection, OnGatewayDisconnect, OnGatewayInit {
   @WebSocketServer()
   public server!: Server; 
@@ -57,7 +78,7 @@ export class VideoGateway implements OnGatewayConnection, OnGatewayDisconnect, O
     this.startConnectionMonitoring();
   }
 
-  async handleConnection(client: Socket) {
+  async handleConnection(client: VideoSocket) {
     try {
       const token = this.extractToken(client);
       if (!token) {
@@ -86,7 +107,7 @@ export class VideoGateway implements OnGatewayConnection, OnGatewayDisconnect, O
     }
   }
 
-  async handleDisconnect(client: Socket) {
+  async handleDisconnect(client: VideoSocket) {
     this.logger.log(`Client disconnected: ${client.id}`);
     const sessionId = this.clientSessions.get(client.id);
     if (sessionId) {
@@ -104,7 +125,7 @@ export class VideoGateway implements OnGatewayConnection, OnGatewayDisconnect, O
     this.stopHeartbeat(client);
   }
 
-  private startHeartbeat(client: Socket): void {
+  private startHeartbeat(client: VideoSocket): void {
     const heartbeat = setInterval(() => {
       if (!client.connected) {
         this.stopHeartbeat(client);
@@ -116,7 +137,7 @@ export class VideoGateway implements OnGatewayConnection, OnGatewayDisconnect, O
     this.connectionHeartbeats.set(client.id, heartbeat);
   }
 
-  private stopHeartbeat(client: Socket): void {
+  private stopHeartbeat(client: VideoSocket): void {
     const heartbeat = this.connectionHeartbeats.get(client.id);
     if (heartbeat) {
       clearInterval(heartbeat);
@@ -130,7 +151,7 @@ export class VideoGateway implements OnGatewayConnection, OnGatewayDisconnect, O
     }, this.CONNECTION_TIMEOUT);
   }
 
-  private extractToken(client: Socket): string | null {
+  private extractToken(client: VideoSocket): string | null {
     const authHeader = client.handshake.auth.token || client.handshake.headers.authorization;
     if (!authHeader) {
       return null;
@@ -145,7 +166,7 @@ export class VideoGateway implements OnGatewayConnection, OnGatewayDisconnect, O
   @SubscribeMessage('start-video-stream')
   async handleStartVideoStream(
   @MessageBody() startStreamDto: StartVideoStreamDto,
-    @ConnectedSocket() client: Socket,
+    @ConnectedSocket() client: VideoSocket,
   ) {
     try {
       if (startStreamDto.userId !== client.data.user?.id) {
@@ -185,8 +206,20 @@ export class VideoGateway implements OnGatewayConnection, OnGatewayDisconnect, O
   @SubscribeMessage('audio-frame')
   async handleAudioFrame(
   @MessageBody() audioFrameDto: AudioFrameDto,
-    @ConnectedSocket() client: Socket,
+    @ConnectedSocket() client: VideoSocket,
   ) {
+    // start-video-stream 때 등록해둔 세션이 아니면 거부 — 다른 사용자의 sessionId를
+    // 알아내 프레임을 주입하는 걸 막는다(start/stop/status 핸들러와 동일한 원칙).
+    if (this.clientSessions.get(client.id) !== audioFrameDto.sessionId) {
+      this.logger.warn(`세션 소유권 없는 audio-frame 시도: client=${client.id}, sessionId=${audioFrameDto.sessionId}`);
+      client.emit('audio-frame-error', {
+        sessionId: audioFrameDto.sessionId,
+        frameId: audioFrameDto.frameId,
+        error: '해당 세션에 대한 권한이 없습니다.',
+      });
+      return;
+    }
+
     try {
       const transcript = await this.videoService.processAudioFrame(audioFrameDto);
       if (transcript) {
@@ -198,15 +231,11 @@ export class VideoGateway implements OnGatewayConnection, OnGatewayDisconnect, O
         });
       }
     } catch (error: unknown) {
-      if (error instanceof Error && error.name === 'BadRequestException') {
-        const response = (error as { response?: { message?: string[] } }).response;
-        if (response?.message) {
-          this.logger.error(`❌ 음성 프레임 유효성 검사 실패: ${response.message.join(', ')}`);
-        }
-      } else {
-        const errorMessage = error instanceof Error ? error.message : String(error);
-        this.logger.error(`❌ 음성 프레임 처리 실패: ${errorMessage}`);
-      }
+      // DTO 검증 실패는 클래스 레벨 ValidationPipe가 핸들러 진입 전에
+      // WsException으로 던지므로 여기 도달하지 않는다(WsValidationExceptionFilter가
+      // 별도 처리) — 이 catch는 processAudioFrame 내부의 런타임 에러만 다룬다.
+      const errorMessage = error instanceof Error ? error.message : String(error);
+      this.logger.error(`❌ 음성 프레임 처리 실패: ${errorMessage}`);
       if (error instanceof Error && error.stack) {
         this.logger.error(`에러 스택: ${error.stack}`);
       }
@@ -222,8 +251,20 @@ export class VideoGateway implements OnGatewayConnection, OnGatewayDisconnect, O
   @SubscribeMessage('video-frame')
   async handleVideoFrame(
   @MessageBody() frameDto: VideoFrameDto,
-    @ConnectedSocket() client: Socket,
+    @ConnectedSocket() client: VideoSocket,
   ) {
+    // start-video-stream 때 등록해둔 세션이 아니면 거부 — 다른 사용자의 sessionId를
+    // 알아내 프레임을 주입하는 걸 막는다(start/stop/status 핸들러와 동일한 원칙).
+    if (this.clientSessions.get(client.id) !== frameDto.sessionId) {
+      this.logger.warn(`세션 소유권 없는 video-frame 시도: client=${client.id}, sessionId=${frameDto.sessionId}`);
+      client.emit('video-frame-error', {
+        sessionId: frameDto.sessionId,
+        frameId: frameDto.frameId,
+        error: '해당 세션에 대한 권한이 없습니다.',
+      });
+      return;
+    }
+
     try {
       await this.videoService.processVideoFrame(frameDto);
 
@@ -247,7 +288,7 @@ export class VideoGateway implements OnGatewayConnection, OnGatewayDisconnect, O
   @SubscribeMessage('stop-video-stream')
   async handleStopVideoStream(
   @MessageBody() stopStreamDto: StopVideoStreamDto,
-    @ConnectedSocket() client: Socket,
+    @ConnectedSocket() client: VideoSocket,
   ) {
     try {
       if (stopStreamDto.userId !== client.data.user?.id) {
@@ -285,10 +326,23 @@ export class VideoGateway implements OnGatewayConnection, OnGatewayDisconnect, O
   @SubscribeMessage('get-stream-status')
   async handleGetStreamStatus(
   @MessageBody() data: { sessionId: string },
-    @ConnectedSocket() client: Socket,
+    @ConnectedSocket() client: VideoSocket,
   ) {
-    const status = this.videoService.getStreamStatus(data.sessionId);
     const metadata = this.videoService.getActiveStream(data.sessionId);
+
+    // 세션 소유자가 아니면 다른 사용자의 세션 메타데이터(userId, 화질 설정 등)를
+    // 조회할 수 없도록 차단한다 — 인증됐다고 해서 모든 세션을 볼 수 있는 건 아니다.
+    if (!metadata || metadata.userId !== client.data.user?.id) {
+      client.emit('stream-status-response', {
+        sessionId: data.sessionId,
+        status: VideoStreamStatus.ERROR,
+        metadata: null,
+        timestamp: Date.now(),
+      });
+      return;
+    }
+
+    const status = this.videoService.getStreamStatus(data.sessionId);
 
     client.emit('stream-status-response', {
       sessionId: data.sessionId,
@@ -299,7 +353,7 @@ export class VideoGateway implements OnGatewayConnection, OnGatewayDisconnect, O
   }
 
   @SubscribeMessage('get-active-streams')
-  async handleGetActiveStreams(@ConnectedSocket() client: Socket) {
+  async handleGetActiveStreams(@ConnectedSocket() client: VideoSocket) {
     // Verify user is authenticated
     if (!client.data.user) {
       client.emit('active-streams-response', {
@@ -309,7 +363,12 @@ export class VideoGateway implements OnGatewayConnection, OnGatewayDisconnect, O
       });
       return;
     }
-    const activeStreams = this.videoService.getAllActiveStreams();
+    // 다른 사용자의 세션까지 전부 노출하면 "현재 통화 중인 사람 목록"을
+    // 열람할 수 있게 되는 개인정보 노출/세션 열거 문제가 되므로, 본인 소유
+    // 세션만 필터링해서 반환한다.
+    const activeStreams = this.videoService
+      .getAllActiveStreams()
+      .filter((stream) => stream.userId === client.data.user?.id);
     client.emit('active-streams-response', {
       streams: activeStreams,
       count: activeStreams.length,

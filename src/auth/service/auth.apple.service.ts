@@ -3,16 +3,23 @@ import { ISocialAuthService } from './auth.service.interface';
 import * as jwt from 'jsonwebtoken';
 import axios from 'axios';
 import * as qs from 'querystring';
-import { AuthJwtService } from './auth.jwt.service';
 import { AppleTokenEmailNotFoundException } from '../common/auth.exception';
+
+interface AppleIdTokenPayload {
+  email?: string;
+  email_verified?: boolean | string;
+  iss?: string;
+  aud?: string;
+  exp?: number;
+}
+
+const APPLE_ISSUER = 'https://appleid.apple.com';
 
 @Injectable()
 export class AuthAppleService implements ISocialAuthService {
-  constructor(private readonly jwtService: AuthJwtService) {}
-
   async getSocialEmail(code: string): Promise<string> {
     const clientSecret = this.generateAppleClientSecret();
-    
+
     const tokenResponse = await axios.post(
       'https://appleid.apple.com/auth/token',
       qs.stringify({
@@ -30,12 +37,33 @@ export class AuthAppleService implements ISocialAuthService {
     );
 
     const idToken = tokenResponse.data.id_token;
-    const decoded = jwt.decode(idToken) as { email: string };
-    
+    // 이 id_token은 클라이언트가 아니라 Apple의 /auth/token 엔드포인트에서
+    // 서버-서버 TLS 채널로 직접 받은 응답이라 위조 경로가 없어 서명 검증 없이도
+    // 안전하지만(JWKS 조회용 라이브러리가 현재 의존성에 없어 서명 검증 자체는
+    // 못 함), 최소한 iss/aud/exp/email_verified 클레임은 검증해서 응답 형식이
+    // 예상과 다르거나 만료된 토큰을 그대로 신뢰하는 걸 막는다.
+    const decoded = jwt.decode(idToken) as AppleIdTokenPayload | null;
+
     if (!decoded || !decoded.email) {
       throw new AppleTokenEmailNotFoundException();
     }
-    
+
+    if (decoded.iss !== APPLE_ISSUER) {
+      throw new AppleTokenEmailNotFoundException();
+    }
+
+    if (process.env.APPLE_CLIENT_ID && decoded.aud !== process.env.APPLE_CLIENT_ID) {
+      throw new AppleTokenEmailNotFoundException();
+    }
+
+    if (typeof decoded.exp === 'number' && decoded.exp * 1000 < Date.now()) {
+      throw new AppleTokenEmailNotFoundException();
+    }
+
+    if (decoded.email_verified === false || decoded.email_verified === 'false') {
+      throw new AppleTokenEmailNotFoundException();
+    }
+
     return decoded.email;
   }
 

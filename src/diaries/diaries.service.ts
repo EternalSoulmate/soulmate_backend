@@ -4,8 +4,6 @@ import { CreateDiaryDto } from './dto/createDiary.dto';
 import { DiariesException } from './diaries.exception';
 import { Diary, EmotionData } from 'src/common/databases/postgre/entity/diary.entity';
 import { UpdateResult } from 'typeorm';
-import { GetDiaryByDateRequestDto } from './dto/getDiaryByDate.dto';
-import { stringStartEndDateValidation } from './diaries.validation';
 import { BaseService } from '../common/base/base.service';
 
 interface CreateDiaryInput {
@@ -98,10 +96,14 @@ export class DiariesService extends BaseService<Diary> {
   ): Promise<Diary> {
     this.logDebug(`Fetching diary for user: ${userId}, date: ${year}-${month}-${date}`);
     
-    // Validate date parameters
-    if (year < 2000 || year > 2100 || month < 1 || month > 12 || date < 1 || date > 31) {
+    // Validate date parameters (NaN 비교는 항상 false이므로 명시적으로 걸러야 한다 —
+    // 그렇지 않으면 year=abc 같은 값이 파싱 후 NaN이 되어 검증을 그냥 통과해버린다)
+    if (
+      !Number.isInteger(year) || !Number.isInteger(month) || !Number.isInteger(date) ||
+      year < 2000 || year > 2100 || month < 1 || month > 12 || date < 1 || date > 31
+    ) {
       this.logWarn(`Invalid date parameters: ${year}-${month}-${date}`);
-      throw DiariesException.DiaryNotFound();
+      throw DiariesException.InvalidDate();
     }
     
     // findDiariesByDate는 이미 user.id = userId 조건으로 조회하므로 결과는 항상 해당 사용자 소유
@@ -122,6 +124,12 @@ export class DiariesService extends BaseService<Diary> {
 
   async getDiaryByMonth(userId: string, year: number, month: number): Promise<{ date: Date, emotionData: EmotionData[] }[]> {
     this.logDebug(`Fetching diaries for user: ${userId}, month: ${year}-${month}`);
+
+    if (!Number.isInteger(year) || !Number.isInteger(month) || year < 2000 || year > 2100 || month < 1 || month > 12) {
+      this.logWarn(`Invalid month parameters: ${year}-${month}`);
+      throw DiariesException.InvalidDate();
+    }
+
     const diaries = await this.diariesRepository.findDiariesByMonth(userId, year, month);
     this.logDebug(`Found ${diaries.length} diaries for month: ${year}-${month}`);
     return diaries;
@@ -136,11 +144,16 @@ export class DiariesService extends BaseService<Diary> {
       throw DiariesException.DiaryNotCreated();
     }
     
-    // Sanitize diary content to prevent XSS
+    // Sanitize free-text fields to prevent XSS. image/singURL은 @IsUrl()로
+    // DTO 단계에서 이미 URL 형식만 통과하도록 검증되므로 HTML 이스케이프 대상에서 제외한다
+    // (이스케이프하면 유효한 URL이 깨진다).
     if (createDiaryDto.todayDiary) {
       createDiaryDto.todayDiary = this.sanitizeHtml(createDiaryDto.todayDiary);
     }
-    
+    if (createDiaryDto.advice) {
+      createDiaryDto.advice = this.sanitizeHtml(createDiaryDto.advice);
+    }
+
     const findTodaysDiary = await this.diariesRepository.findTodaysDiary(userId);
 
     if (findTodaysDiary) {
@@ -211,7 +224,8 @@ export class DiariesService extends BaseService<Diary> {
       throw DiariesException.DiaryNotFound();
     }
 
-    const updatedDiary = await this.diariesRepository.updateDiary(id, todayDiary);
+    const sanitizedTodayDiary = this.sanitizeHtml(todayDiary);
+    const updatedDiary = await this.diariesRepository.updateDiary(id, sanitizedTodayDiary);
 
     if (!updatedDiary.affected) {
       this.logError(`Failed to update diary: ${id}`);

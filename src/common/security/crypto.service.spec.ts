@@ -1,4 +1,42 @@
+import { Test } from '@nestjs/testing';
 import { CryptoService } from './crypto.service';
+import { RedisConnection } from '../databases/redis/redisConnect';
+
+describe('CryptoService — NestJS DI resolution (부팅 실패 회귀 테스트)', () => {
+  const originalHmacKey = process.env.HMAC_SECRET_KEY;
+
+  beforeEach(() => {
+    process.env.HMAC_SECRET_KEY = 'a'.repeat(32);
+  });
+
+  afterAll(() => {
+    process.env.HMAC_SECRET_KEY = originalHmacKey;
+  });
+
+  // 과거 버그: redisConnection 생성자 파라미터가 실제 RedisConnection 클래스가 아니라
+  // 이 파일에서만 쓰이는 동일 이름의 로컬 interface를 타입으로 사용했다. `new
+  // CryptoService()`로 직접 생성하는 아래 테스트들은 DI를 완전히 우회하기 때문에 이
+  // 버그를 잡지 못했고, SecurityModule이 실제 앱에 연결되기 전까지는 부팅 실패가
+  // 드러나지 않았다 — 실제 Nest DI 컨테이너를 통과시켜야만 재현/검증 가능하다.
+  it('resolves via the real Nest DI container without RedisConnection being provided (optional dependency)', async () => {
+    const moduleRef = await Test.createTestingModule({
+      providers: [CryptoService],
+    }).compile();
+
+    expect(() => moduleRef.get(CryptoService)).not.toThrow();
+  });
+
+  it('resolves via the real Nest DI container when RedisConnection is provided', async () => {
+    const moduleRef = await Test.createTestingModule({
+      providers: [
+        CryptoService,
+        { provide: RedisConnection, useValue: { getConnection: () => ({ get: jest.fn(), set: jest.fn() }) } },
+      ],
+    }).compile();
+
+    expect(() => moduleRef.get(CryptoService)).not.toThrow();
+  });
+});
 
 describe('CryptoService', () => {
   let cryptoService: CryptoService;

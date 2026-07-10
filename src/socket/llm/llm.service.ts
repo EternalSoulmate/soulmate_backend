@@ -334,7 +334,9 @@ export class LLMService {
         this.logger.error(`JSON 파싱 실패 (generateDiary). 원시 응답: ${responseText?.substring(0, 500)}...`);
         throw new Error('LLM 응답에서 유효한 JSON을 찾을 수 없습니다.');
       }
-      const parsed = JSON.parse(jsonText);
+      // LLM이 반환한 JSON은 스키마가 보장되지 않는 외부 입력이므로 Partial로
+      // 다뤄 누락 필드를 명시적으로 허용하고, 아래에서 기본값으로 채운다.
+      const parsed = JSON.parse(jsonText) as Partial<DiaryGenerationResponse>;
       return {
         todayDiary: parsed.todayDiary || '',
         advice: parsed.advice || '',
@@ -383,7 +385,12 @@ export class LLMService {
         this.logger.error(`JSON 파싱 실패 (analyzeEmotions). 원시 응답: ${responseText?.substring(0, 500)}...`);
         throw new Error('LLM 응답에서 유효한 JSON을 찾을 수 없습니다.');
       }
-      return JSON.parse(jsonText);
+      const parsed = JSON.parse(jsonText) as Partial<EmotionAnalysisResult>;
+      return {
+        analysis: parsed.analysis || '',
+        dominantEmotion: parsed.dominantEmotion || '',
+        potentialCause: parsed.potentialCause || '',
+      };
     } catch (error: unknown) {
       const errorMessage = error instanceof Error ? error.message : String(error);
       this.logger.error(`감정 분석 실패: ${errorMessage}`);
@@ -507,7 +514,7 @@ export class LLMService {
         throw new Error('LLM 응답에서 유효한 JSON을 찾을 수 없습니다 (Advice).');
       }
       
-      const parsed = JSON.parse(jsonText);
+      const parsed = JSON.parse(jsonText) as Partial<Pick<DiaryGenerationResponse, 'advice' | 'emotionData'>>;
       const analysisResult = {
         advice: parsed.advice || '괜찮아요, 잠시 쉬었다가 다시 이야기 나눠봐요.',
         emotionData: parsed.emotionData || [],
@@ -573,9 +580,9 @@ export class LLMService {
       }
       this.logger.debug(`[LLMService] Extracted JSON Text: ${jsonText?.substring(0, 1000)}`);
       
-      let parsed;
+      let parsed: Partial<DiaryGenerationResponse>;
       try {
-        parsed = JSON.parse(jsonText);
+        parsed = JSON.parse(jsonText) as Partial<DiaryGenerationResponse>;
         this.logger.debug(`[LLMService] Parsed LLM Response Object: ${JSON.stringify(parsed)}`);
       } catch (parseError: unknown) {
         const parseErrorMessage = parseError instanceof Error ? parseError.message : String(parseError);

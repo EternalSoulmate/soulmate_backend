@@ -1,4 +1,4 @@
-import { IsIn, IsNotEmpty, IsOptional, IsString } from 'class-validator';
+import { IsEmail, IsIn, IsNotEmpty, IsOptional, IsString } from 'class-validator';
 import { ApiProperty } from '@nestjs/swagger';
 import { TokenProvider } from './common.dto';
 
@@ -28,7 +28,7 @@ export class LoginDto {
     required: false,
   })
   @IsOptional()
-  @IsString()
+  @IsEmail()
     email?: string;
 
   @ApiProperty({

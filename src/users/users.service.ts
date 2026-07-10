@@ -11,10 +11,8 @@ import {
   CreateUserReqDto,
   CreatingUserDto,
 } from './dto/createUser';
-import {
-  NotGetProviderException,
-  UserAlreadyExistsException,
-} from './users.exception';
+import { NotGetProviderException } from './users.exception';
+import { isValidPassword, PASSWORD_POLICY_MESSAGE, PASSWORD_MIN_LENGTH } from '../common/validators/password.policy';
 import * as crypto from 'crypto';
 import * as bcrypt from 'bcryptjs';
 import { createHash } from 'crypto';
@@ -116,13 +114,15 @@ export class UsersService extends BaseService<User> {
     }
 
     // Validate password strength for local accounts
-    if (local) {
-      if (local.password.length < 8) {
-        throw new UnauthorizedAccessException('비밀번호는 최소 8자 이상이어야 합니다.');
-      }
-      if (!/[A-Z]/.test(local.password) || !/[a-z]/.test(local.password) || !/[0-9]/.test(local.password)) {
-        throw new UnauthorizedAccessException('비밀번호는 대문자, 소문자, 숫자를 포함해야 합니다.');
-      }
+    // DTO의 @Matches 데코레이터와 동일한 정책(password.policy.ts)을 재사용한다 —
+    // 과거엔 이 서비스 레이어가 별도의(더 느슨하면서도 다른 기준의) 정규식을 써서
+    // DTO는 통과시키는 비밀번호를 서비스가 다시 거부하는 모순이 있었다.
+    if (local && !isValidPassword(local.password)) {
+      throw new UnauthorizedAccessException(
+        local.password.length < PASSWORD_MIN_LENGTH
+          ? `비밀번호는 최소 ${PASSWORD_MIN_LENGTH}자 이상이어야 합니다.`
+          : PASSWORD_POLICY_MESSAGE,
+      );
     }
 
     const findUser = await this.usersRepository.findUserByEmail(userDto.email);

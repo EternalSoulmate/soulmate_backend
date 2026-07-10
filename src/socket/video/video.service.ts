@@ -20,6 +20,7 @@ import {
   LambdaRequestBody,
   LambdaResponseData,
   VideoQuality,
+  SerializedVideoFrameData,
 } from './type/video.types';
 import {
   StartVideoStreamDto,
@@ -189,7 +190,7 @@ export class VideoService implements OnModuleInit, OnModuleDestroy {
   async startVideoStream(
     startStreamDto: StartVideoStreamDto,
   ): Promise<VideoMetadata> {
-    const { sessionId, userId, quality } = startStreamDto;
+    const { sessionId, userId, quality, aiProcessingEnabled, maxDuration } = startStreamDto;
 
     // Validate input parameters
     if (!sessionId || !userId || !quality) {
@@ -217,6 +218,8 @@ export class VideoService implements OnModuleInit, OnModuleDestroy {
         userId,
         quality,
         timestamp: Date.now(),
+        aiProcessingEnabled,
+        maxDuration,
       });
 
       this.logger.log(`Session ${sessionId} added to waiting queue (Queue size: ${this.waitingQueue.length}/${this.MAX_QUEUE_SIZE})`);
@@ -233,6 +236,9 @@ export class VideoService implements OnModuleInit, OnModuleDestroy {
       timestamp: Date.now(),
       quality,
       format: 'mp4',
+      // 기본값은 켜짐 — 클라이언트가 명시적으로 false를 보낸 경우에만 끈다.
+      aiProcessingEnabled: aiProcessingEnabled !== false,
+      maxDuration,
     };
 
     this.activeStreams.set(sessionId, metadata);
@@ -244,7 +250,11 @@ export class VideoService implements OnModuleInit, OnModuleDestroy {
 
     this.startAdaptiveVideoSegmentUpload(sessionId);
 
-    this.startSessionTimeout(sessionId);
+    // maxDuration은 서버 정책(SESSION_TIMEOUT_MS)보다 짧게 줄이는 용도로만 허용한다.
+    // 클라이언트가 큰 값을 보내 세션을 무한정 붙잡아두는 걸 막기 위해 상한은 그대로 둔다.
+    const effectiveTimeoutMs =
+      maxDuration && maxDuration > 0 ? Math.min(maxDuration, this.SESSION_TIMEOUT_MS) : this.SESSION_TIMEOUT_MS;
+    this.startSessionTimeout(sessionId, effectiveTimeoutMs);
     this.startSessionRateLimit(sessionId);
 
     this.logger.log(`Session started: ${sessionId} (Active sessions: ${this.activeStreams.size}/${this.MAX_CONCURRENT_SESSIONS})`);
@@ -271,6 +281,8 @@ export class VideoService implements OnModuleInit, OnModuleDestroy {
             sessionId: queuedSession.sessionId,
             userId: queuedSession.userId,
             quality: queuedSession.quality,
+            aiProcessingEnabled: queuedSession.aiProcessingEnabled,
+            maxDuration: queuedSession.maxDuration,
           });
         } catch (error) {
           this.logger.error(`Failed to start queued session ${queuedSession.sessionId}: ${error}`);
@@ -303,6 +315,23 @@ export class VideoService implements OnModuleInit, OnModuleDestroy {
     this.logger.log(`All sessions cleanup completed. Cleaned ${sessionIds.length} sessions`);
   }
 
+  /**
+   * sequenceNumber 기준 정렬 후 연속성이 끊긴 구간이 있으면 경고 로그를 남긴다.
+   * 프레임 드롭(레이트 리밋/사이즈 초과 거부, 네트워크 유실 등)을 사후에 감지하기
+   * 위함 — 실제로 유실된 프레임을 복구하진 않지만 최소한 조용히 넘어가지 않는다.
+   */
+  private detectFrameSequenceGaps(sessionId: string, frames: VideoFrameData[]): void {
+    for (let i = 1; i < frames.length; i++) {
+      const prev = frames[i - 1].metadata.sequenceNumber;
+      const curr = frames[i].metadata.sequenceNumber;
+      if (curr - prev > 1) {
+        this.logger.warn(
+          `세션 ${sessionId}: 프레임 시퀀스 갭 감지 (${prev} -> ${curr}, ${curr - prev - 1}개 프레임 유실 추정)`,
+        );
+      }
+    }
+  }
+
   private startSessionRateLimit(sessionId: string): void {
     this.sessionRequestCounts.set(sessionId, 0);
     
@@ -323,20 +352,23 @@ export class VideoService implements OnModuleInit, OnModuleDestroy {
     return true;
   }
 
-  private startSessionTimeout(sessionId: string): void {
+  private startSessionTimeout(sessionId: string, timeoutMs: number = this.SESSION_TIMEOUT_MS): void {
     const timeout = setTimeout(() => {
       this.logger.warn(`Session timeout reached for ${sessionId}, forcing cleanup`);
       this.forceCleanupSession(sessionId);
-    }, this.SESSION_TIMEOUT_MS);
+    }, timeoutMs);
 
     this.sessionTimeouts.set(sessionId, timeout);
 
-    // 25분 후 타임아웃 경고 전송 (30분 타임아웃 5분 전)
-    const warningTimeout = setTimeout(() => {
-      this.logger.warn(`Session timeout warning for ${sessionId} - 5 minutes remaining`);
-    }, this.SESSION_TIMEOUT_MS - 5 * 60 * 1000);
+    // 종료 5분 전 타임아웃 경고 전송 (5분보다 짧은 세션은 경고를 생략한다)
+    const warningLeadMs = 5 * 60 * 1000;
+    if (timeoutMs > warningLeadMs) {
+      const warningTimeout = setTimeout(() => {
+        this.logger.warn(`Session timeout warning for ${sessionId} - 5 minutes remaining`);
+      }, timeoutMs - warningLeadMs);
 
-    this.sessionTimeouts.set(`${sessionId}-warning`, warningTimeout);
+      this.sessionTimeouts.set(`${sessionId}-warning`, warningTimeout);
+    }
   }
 
   private resetSessionTimeout(sessionId: string): void {
@@ -344,7 +376,11 @@ export class VideoService implements OnModuleInit, OnModuleDestroy {
     if (existingTimeout) {
       clearTimeout(existingTimeout);
     }
-    this.startSessionTimeout(sessionId);
+    const metadata = this.activeStreams.get(sessionId);
+    const maxDuration = metadata?.maxDuration;
+    const timeoutMs =
+      maxDuration && maxDuration > 0 ? Math.min(maxDuration, this.SESSION_TIMEOUT_MS) : this.SESSION_TIMEOUT_MS;
+    this.startSessionTimeout(sessionId, timeoutMs);
   }
 
   private async forceCleanupSession(sessionId: string): Promise<void> {
@@ -471,16 +507,26 @@ export class VideoService implements OnModuleInit, OnModuleDestroy {
         this.logger.warn(`세션 ${sessionId}에 처리할 프레임이 없습니다. 세그먼트 업로드를 건너뜜니다.`);
         return;
       }
+
+      // 프레임은 소켓 이벤트가 서버에 도착한 순서(비동기 검증 파이프라인을 거치므로
+      // 반드시 캡처 순서와 같다고 보장되지 않음)대로 버퍼에 push되므로, FFmpeg에
+      // 넘기기 전 클라이언트가 매긴 sequenceNumber 기준으로 재정렬해 순서를 보정한다.
+      frames.sort((a, b) => a.metadata.sequenceNumber - b.metadata.sequenceNumber);
+      this.detectFrameSequenceGaps(sessionId, frames);
+
       const segmentNumber = (this.segmentCounters.get(sessionId) || 0) + 1;
       this.segmentCounters.set(sessionId, segmentNumber);
 
       const startTimestamp = frames[0].timestamp;
       const endTimestamp = frames[frames.length - 1].timestamp;
       
-      // Remove base64 serialization for efficiency
-      const serializedFrames = frames.map(frame => ({
+      // Bull job data는 Redis에 저장되며 그 과정에서 JSON.stringify를 거치므로
+      // Buffer를 그대로 넣으면 워커에서 Buffer로 복원되지 않는다(과거 "효율화"
+      // 목적으로 base64 직렬화를 없앴다가 병합 파이프라인이 항상 실패하던 버그가
+      // 있었음). base64 문자열로 직렬화해서 넣는다.
+      const serializedFrames: SerializedVideoFrameData[] = frames.map(frame => ({
         ...frame,
-        frameBuffer: frame.frameBuffer, // Keep as Buffer
+        frameBuffer: frame.frameBuffer.toString('base64'),
       }));
 
       await this.videoQueue.add('merge-video', {
@@ -489,6 +535,11 @@ export class VideoService implements OnModuleInit, OnModuleDestroy {
         segmentNumber,
         startTimestamp,
         endTimestamp,
+      }, {
+        attempts: 3,
+        backoff: { type: 'exponential', delay: 2000 },
+        removeOnComplete: true,
+        removeOnFail: 50,
       });
 
       const remainingFrames = frames.filter(frame => frame.timestamp > endTimestamp);

@@ -52,18 +52,26 @@ export class AuthService implements IAuthService {
     // Rate limiting: check failed login attempts
     const maxAttempts = getIntEnv('MAX_LOGIN_ATTEMPTS', 5);
 
+    let lockoutTtl: number | null = null;
     try {
       const redis = this.redisConnection.getConnection();
       const attemptKey = `login-attempts:${email}`;
       const attempts = await redis.get(attemptKey);
-      
+
       if (attempts && parseInt(attempts) >= maxAttempts) {
-        const ttl = await redis.ttl(attemptKey);
-        this.logger.warn(`Login blocked for ${email}: too many attempts (${attempts}). TTL: ${ttl}s`);
-        throw new InvalidPasswordException(`로그인 시도 횟수 초과로 ${Math.ceil(ttl / 60)}분 동안 차단되었습니다.`);
+        lockoutTtl = await redis.ttl(attemptKey);
       }
     } catch (redisError) {
       this.logger.warn('Redis login attempt check failed, continuing:', redisError);
+    }
+
+    // 잠금 여부는 위 try/catch 밖에서 던진다. Redis 실패를 흡수하는 catch 안에서 던지면
+    // 잠금 예외까지 "Redis 실패, 계속 진행"으로 함께 삼켜져 잠금 자체가 무력화된다.
+    if (lockoutTtl !== null) {
+      this.logger.warn(`Login blocked for ${email}: too many attempts. TTL: ${lockoutTtl}s`);
+      throw new InvalidPasswordException(
+        `로그인 시도 횟수 초과로 ${Math.ceil(lockoutTtl / 60)}분 동안 차단되었습니다.`,
+      );
     }
 
     const user = await this.authRepository.findUserbyEmail(email);
@@ -167,16 +175,23 @@ export class AuthService implements IAuthService {
     }
 
     // 코드 재사용 방지: 블랙리스트 체크
+    let codeAlreadyUsed = false;
     try {
       const redis = this.redisConnection.getConnection();
       const isUsed = await redis.get(`social-code:${code}`);
       if (isUsed) {
-        this.logger.warn(`Social login code already used: ${code}`);
-        throw new SocialLoginRequireCodeException();
+        codeAlreadyUsed = true;
       }
     } catch (redisError) {
       // Redis 실패 시 계속 진행 (데그레이디드 모드)
       this.logger.warn('Redis code check failed, continuing:', redisError);
+    }
+
+    // 재사용 거부는 위 try/catch 밖에서 던진다. catch 안에서 던지면 "Redis 실패, 계속 진행"
+    // 처리에 함께 흡수되어 코드 재사용 방지 자체가 무력화된다.
+    if (codeAlreadyUsed) {
+      this.logger.warn(`Social login code already used: ${code}`);
+      throw new SocialLoginRequireCodeException();
     }
 
     let email: string;

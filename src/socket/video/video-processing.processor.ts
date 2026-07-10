@@ -1,4 +1,4 @@
-import { Process, Processor } from '@nestjs/bull';
+import { OnQueueFailed, OnQueueStalled, Process, Processor } from '@nestjs/bull';
 import { Logger } from '@nestjs/common';
 import { Job } from 'bull';
 import { exec } from 'child_process';
@@ -7,11 +7,11 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { VideoS3Service } from '../../common/databases/s3/video-s3.service';
 import { VideoService } from './video.service';
-import { VideoFrameData } from './type/video.types';
+import { SerializedVideoFrameData } from './type/video.types';
 
 interface VideoMergeJobData {
   sessionId: string;
-  frames: VideoFrameData[];
+  frames: SerializedVideoFrameData[];
   segmentNumber: number;
   startTimestamp: number;
   endTimestamp: number;
@@ -32,6 +32,20 @@ export class VideoProcessingProcessor {
     private readonly videoS3Service: VideoS3Service,
     private readonly videoService: VideoService,
   ) {}
+
+  @OnQueueFailed()
+  handleFailed(job: Job<VideoMergeJobData>, error: Error): void {
+    this.logger.error(
+      `❌ merge-video job 최종 실패 (attempt ${job.attemptsMade}/${job.opts.attempts}, session: ${job.data?.sessionId}, segment: ${job.data?.segmentNumber}): ${error.message}`,
+    );
+  }
+
+  @OnQueueStalled()
+  handleStalled(job: Job<VideoMergeJobData>): void {
+    this.logger.warn(
+      `⚠️ merge-video job stalled — 워커가 응답 없이 멈춘 것으로 감지됨 (session: ${job.data?.sessionId}, segment: ${job.data?.segmentNumber})`,
+    );
+  }
 
   @Process('merge-video')
   async handleVideoMerge(job: Job<VideoMergeJobData>) {
@@ -61,7 +75,9 @@ export class VideoProcessingProcessor {
 
       for (let i = 0; i < frames.length; i++) {
         const framePath = path.join(tempDir, `frame_${i.toString().padStart(4, '0')}.jpg`);
-        const frameBuffer = frames[i].frameBuffer;
+        // job data는 Redis 왕복(JSON 직렬화)을 거치므로 frameBuffer는 base64
+        // 문자열로 들어온다 — Buffer로 되돌려야 한다.
+        const frameBuffer = Buffer.from(frames[i].frameBuffer, 'base64');
         fs.writeFileSync(framePath, frameBuffer);
       }
 
@@ -108,6 +124,13 @@ export class VideoProcessingProcessor {
       );
 
       this.logger.debug(`[VideoProcessingProcessor] Video uploaded to S3: ${videoUrl}`);
+
+      const sessionMetadata = this.videoService.getActiveStream(sessionId);
+      if (sessionMetadata && sessionMetadata.aiProcessingEnabled === false) {
+        this.logger.debug(`[VideoProcessingProcessor] aiProcessingEnabled=false로 세션 ${sessionId}의 AI 처리를 건너뜁니다.`);
+        this.cleanupTempFiles(tempDir, outputPath);
+        return { success: true, videoUrl };
+      }
 
       let aiResponse;
       try {

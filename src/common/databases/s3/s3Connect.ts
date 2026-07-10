@@ -1,8 +1,17 @@
 import { PutObjectCommand, S3Client, S3ClientConfig } from '@aws-sdk/client-s3';
 import { DatabaseConnection } from '../database.interface';
-import { Injectable, Logger, OnModuleDestroy, OnModuleInit } from '@nestjs/common';
+import { BadRequestException, Injectable, Logger, OnModuleDestroy, OnModuleInit } from '@nestjs/common';
+import { randomUUID } from 'crypto';
 
 type S3Config = S3ClientConfig;
+
+const ALLOWED_IMAGE_MIME_TYPES: Record<string, string> = {
+  'image/jpeg': 'jpg',
+  'image/jpg': 'jpg',
+  'image/png': 'png',
+  'image/gif': 'gif',
+  'image/webp': 'webp',
+};
 
 @Injectable()
 export class S3Connection implements DatabaseConnection<S3Client>, OnModuleInit, OnModuleDestroy {
@@ -74,11 +83,20 @@ export class S3Connection implements DatabaseConnection<S3Client>, OnModuleInit,
       );
     }
 
+    // 컨트롤러의 Multer fileFilter가 이미 이미지 mimetype만 통과시키지만,
+    // 이 메서드가 다른 경로에서도 재사용될 수 있으므로 여기서도 한 번 더 검증한다
+    // (심층 방어). 클라이언트가 보낸 originalname을 S3 키에 그대로 쓰면 URL을
+    // 깨뜨리는 문자나 예상 밖의 값이 섞일 수 있어, 검증된 확장자 + 랜덤 키로 대체한다.
+    const extension = ALLOWED_IMAGE_MIME_TYPES[userImage.mimetype];
+    if (!extension) {
+      throw new BadRequestException('허용되지 않는 이미지 형식입니다.');
+    }
+
     if (!this.connection) {
       await this.connect();
     }
 
-    const key = `users/${Date.now()}-${userImage.originalname}`;
+    const key = `users/${Date.now()}-${randomUUID()}.${extension}`;
 
     await this.getConnection().send(
       new PutObjectCommand({

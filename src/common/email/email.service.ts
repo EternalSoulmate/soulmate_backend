@@ -33,24 +33,28 @@ export class EmailService implements OnModuleInit, OnModuleDestroy {
   }
 
   private async initializeTransporter(): Promise<void> {
-    try {
-      this.transporter = nodemailer.createTransport({
-        service: this.emailConfig.SERVICE || 'gmail',
-        auth: {
-          user: this.emailConfig.USER,
-          pass: this.emailConfig.PASS,
-        },
-        pool: true,
-        maxConnections: 5,
-        maxMessages: 100,
-      });
+    this.transporter = nodemailer.createTransport({
+      service: this.emailConfig.SERVICE || 'gmail',
+      auth: {
+        user: this.emailConfig.USER,
+        pass: this.emailConfig.PASS,
+      },
+      pool: true,
+      maxConnections: 5,
+      maxMessages: 100,
+    });
 
-      // 연결 테스트
+    // Gmail 등 실제 네트워크 핸드셰이크가 필요한 연결 검증은 부가 기능(이메일
+    // 발송)일 뿐인데, 여기서 실패를 throw하면 서버 전체 부팅이 막힌다 —
+    // Gmail이 일시적으로 느리거나 검증이 실패해도 서버는 뜨게 하고, 실제
+    // sendEmail 호출 시점에 진짜 실패라면 그때 예외가 발생하도록 완화한다.
+    try {
       await this.transporter.verify();
       this.logger.log('Email transporter initialized and verified');
     } catch (error) {
-      this.logger.error(`Failed to initialize email transporter: ${error}`);
-      throw error;
+      this.logger.warn(
+        `Email transporter verification failed (server will continue booting; email sending may fail until this is resolved): ${error}`,
+      );
     }
   }
 

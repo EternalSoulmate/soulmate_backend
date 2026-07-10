@@ -1,12 +1,6 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { Injectable, Logger, Optional } from '@nestjs/common';
 import { createHash, createHmac, randomBytes, timingSafeEqual, createCipheriv, createDecipheriv } from 'crypto';
-
-interface RedisConnection {
-  getConnection(): {
-    get(key: string): Promise<string | null>;
-    set(key: string, value: string, mode: string, duration: number): Promise<'OK'>;
-  };
-}
+import { RedisConnection } from '../databases/redis/redisConnect';
 
 interface SignaturePayload {
   sessionId?: string;
@@ -35,10 +29,16 @@ export class CryptoService {
 
   private nonceStore = new Map<string, number>();
 
-  constructor(private readonly redisConnection?: RedisConnection) {
-    // If Redis is available, use it for distributed nonce storage
+  constructor(@Optional() private readonly redisConnection?: RedisConnection) {
+    // 이전엔 이 파라미터 타입이 실제 RedisConnection 클래스가 아니라 이 파일 안에서만
+    // 선언된 동일 이름의 로컬 interface였다. 인터페이스는 런타임에 소거되므로
+    // NestJS DI가 어떤 프로바이더를 주입해야 할지 알 수 없었고(design:type이 Object로
+    // 찍힘), TS의 `?:`는 NestJS DI 입장에선 아무 의미가 없어(@Optional()이 없으면
+    // 필수 의존성으로 취급) — SecurityModule을 실제로 앱에 연결하기 전까진 이 서비스가
+    // 인스턴스화되지 않아 드러나지 않았던 부팅 실패 버그였다. 실제 클래스를 import하고
+    // @Optional()을 명시해서 고쳤다.
     if (redisConnection) {
-      this.logger.log('Using.Redis for distributed nonce storage');
+      this.logger.log('Using Redis for distributed nonce storage');
     }
   }
 

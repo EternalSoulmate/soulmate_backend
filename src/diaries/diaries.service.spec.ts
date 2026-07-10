@@ -65,6 +65,21 @@ describe('DiariesService', () => {
         diariesService.updateDiary(999, 'any-user', 'content'),
       ).rejects.toThrow('일기를 찾을 수 없습니다.');
     });
+
+    it('sanitizes HTML in the updated content (XSS regression)', async () => {
+      mockDiariesRepository.findDiaryById.mockResolvedValue({
+        id: 1,
+        userId: 'owner-user',
+      });
+      mockDiariesRepository.updateDiary.mockResolvedValue({ affected: 1 });
+
+      await diariesService.updateDiary(1, 'owner-user', '<script>alert(1)</script>');
+
+      expect(mockDiariesRepository.updateDiary).toHaveBeenCalledWith(
+        1,
+        '&lt;script&gt;alert(1)&lt;&#x2F;script&gt;',
+      );
+    });
   });
 
   describe('deleteDiary (ownership check / IDOR regression)', () => {
@@ -173,7 +188,7 @@ describe('DiariesService', () => {
     it('rejects out-of-range date parameters without querying the repository', async () => {
       await expect(
         diariesService.getDiaryByDate('user-1', 1999, 13, 40),
-      ).rejects.toThrow('일기를 찾을 수 없습니다.');
+      ).rejects.toThrow('유효하지 않은 날짜입니다.');
       expect(mockDiariesRepository.findDiariesByDate).not.toHaveBeenCalled();
     });
 

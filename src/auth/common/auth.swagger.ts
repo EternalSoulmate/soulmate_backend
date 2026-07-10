@@ -69,18 +69,4 @@ export const authSwagger = {
     authSwagger.protected(),
     apiResponses.success(Object, '로그아웃 성공'),
   ),
-
-  checkEmail: () => applyDecorators(
-    ApiOperation({
-      summary: '이메일 사용 가능 여부 확인 API',
-      description: '회원가입 시 이메일 중복 확인을 수행합니다.',
-    }),
-    ApiParam({
-      name: 'email',
-      description: '확인할 이메일 주소',
-      type: String,
-      example: 'user@example.com',
-    }),
-    apiResponses.success(Object, '이메일 사용 가능 여부 확인 성공'),
-  ),
 };

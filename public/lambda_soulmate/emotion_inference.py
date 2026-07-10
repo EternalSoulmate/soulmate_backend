@@ -38,10 +38,13 @@ class EmotionInferenceProcessor:
     def __init__(self, emotion_model_path: str, scrfd_model_path: str, conf_thres: float = 0.5):
         self.emotion_model_path = emotion_model_path
         self.scrfd_model_path = scrfd_model_path
-        
-        # 모델이 아직 로드되지 않은 경우에만 초기화 진행
-        if EmotionInferenceProcessor._emotion_session is None:
-            self._initialize_models(conf_thres)
+
+        # "None이면 초기화" 체크와 실제 초기화 사이에 락이 없으면, 같은 컨테이너에서
+        # 두 요청이 거의 동시에 들어올 경우(warm container 재사용 시) 모델을 두 번
+        # 로드하는 경쟁 상태가 생길 수 있다. 락으로 체크-후-초기화를 원자적으로 만든다.
+        with EmotionInferenceProcessor._lock:
+            if EmotionInferenceProcessor._emotion_session is None:
+                self._initialize_models(conf_thres)
 
     def _load_emotion_model(self):
         """ResEmoteNet (ONNX) 모델을 로드합니다."""

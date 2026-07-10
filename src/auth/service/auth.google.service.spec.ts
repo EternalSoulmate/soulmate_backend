@@ -10,12 +10,14 @@ describe('AuthGoogleService', () => {
 
   beforeEach(() => {
     jest.clearAllMocks();
-    service = new AuthGoogleService({} as never);
+    service = new AuthGoogleService();
     mockedAxios.post.mockResolvedValue({ data: { access_token: 'google-access-token' } });
   });
 
-  it('returns the email from the userinfo response', async () => {
-    mockedAxios.get.mockResolvedValue({ data: { email: 'user@gmail.com' } });
+  it('returns the email from the userinfo response when it is verified', async () => {
+    mockedAxios.get.mockResolvedValue({
+      data: { email: 'user@gmail.com', verified_email: true },
+    });
 
     const email = await service.getSocialEmail('code');
 
@@ -23,7 +25,17 @@ describe('AuthGoogleService', () => {
   });
 
   it('throws GoogleEmailNotFoundException when the response has no email', async () => {
-    mockedAxios.get.mockResolvedValue({ data: {} });
+    mockedAxios.get.mockResolvedValue({ data: { verified_email: true } });
+
+    await expect(service.getSocialEmail('code')).rejects.toThrow(
+      GoogleEmailNotFoundException,
+    );
+  });
+
+  it('throws GoogleEmailNotFoundException when the email is not verified', async () => {
+    mockedAxios.get.mockResolvedValue({
+      data: { email: 'user@gmail.com', verified_email: false },
+    });
 
     await expect(service.getSocialEmail('code')).rejects.toThrow(
       GoogleEmailNotFoundException,

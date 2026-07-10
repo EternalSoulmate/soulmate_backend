@@ -19,11 +19,9 @@ RUN pip install --upgrade pip && \
 
 # 2. 모든 소스 코드 복사
 COPY lambda_function.py .
-COPY main.py .
 COPY emotion_inference.py .
 COPY video_processor.py .
 COPY s3_processor.py .
-COPY utils.py .
 COPY config.py .
 # (scrfd.py 파일이나 scrfd 폴더가 있다면 COPY scrfd* . 추가)
 

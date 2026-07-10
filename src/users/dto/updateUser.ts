@@ -11,24 +11,26 @@ import {
 import { Transform } from 'class-transformer';
 import { BaseResDto } from '../../common/dto/baseRes.dto';
 import { ApiProperty } from '@nestjs/swagger';
+import {
+  PASSWORD_MAX_LENGTH,
+  PASSWORD_MIN_LENGTH,
+  PASSWORD_POLICY_MESSAGE,
+  PASSWORD_REGEX,
+} from '../../common/validators/password.policy';
 
 export class UpdateUserReqDto {
   @IsOptional()
   @IsString()
-  @MinLength(8, { message: '비밀번호는 최소 8자 이상이어야 합니다.' })
-  @MaxLength(15, { message: '비밀번호는 최대 15자까지 가능합니다.' })
-  @Matches(/^(?=.*[A-Za-z])(?=.*\d)(?=.*[!@#$%^&*()_+[\]{};':"\\|,.<>/?]).*$/, {
-    message: '비밀번호는 영문, 숫자, 특수문자를 포함해야 합니다.',
-  })
+  @MinLength(PASSWORD_MIN_LENGTH, { message: `비밀번호는 최소 ${PASSWORD_MIN_LENGTH}자 이상이어야 합니다.` })
+  @MaxLength(PASSWORD_MAX_LENGTH, { message: `비밀번호는 최대 ${PASSWORD_MAX_LENGTH}자까지 가능합니다.` })
+  @Matches(PASSWORD_REGEX, { message: PASSWORD_POLICY_MESSAGE })
     currentPassword?: string;
 
   @IsOptional()
   @IsString()
-  @MinLength(8, { message: '비밀번호는 최소 8자 이상이어야 합니다.' })
-  @MaxLength(15, { message: '비밀번호는 최대 15자까지 가능합니다.' })
-  @Matches(/^(?=.*[A-Za-z])(?=.*\d)(?=.*[!@#$%^&*()_+[\]{};':"\\|,.<>/?]).*$/, {
-    message: '비밀번호는 영문, 숫자, 특수문자를 포함해야 합니다.',
-  })
+  @MinLength(PASSWORD_MIN_LENGTH, { message: `비밀번호는 최소 ${PASSWORD_MIN_LENGTH}자 이상이어야 합니다.` })
+  @MaxLength(PASSWORD_MAX_LENGTH, { message: `비밀번호는 최대 ${PASSWORD_MAX_LENGTH}자까지 가능합니다.` })
+  @Matches(PASSWORD_REGEX, { message: PASSWORD_POLICY_MESSAGE })
     newPassword?: string;
 
   @IsOptional()
@@ -80,14 +82,13 @@ export class UpdateUserResDto extends BaseResDto<UpdatedUserDto> {
 
 export class ChangePasswordReqDto {
   @IsString()
-  @MinLength(8, { message: '비밀번호는 최소 8자 이상이어야 합니다.' })
+  @MinLength(PASSWORD_MIN_LENGTH, { message: `비밀번호는 최소 ${PASSWORD_MIN_LENGTH}자 이상이어야 합니다.` })
     currentPassword!: string;
 
   @IsString()
-  @MinLength(8, { message: '비밀번호는 최소 8자 이상이어야 합니다.' })
-  @Matches(/^(?=.*[A-Za-z])(?=.*\d)(?=.*[!@#$%^&*()_+[\]{};':"\\|,.<>/?]).*$/, {
-    message: '비밀번호는 영문, 숫자, 특수문자를 포함해야 합니다.',
-  })
+  @MinLength(PASSWORD_MIN_LENGTH, { message: `비밀번호는 최소 ${PASSWORD_MIN_LENGTH}자 이상이어야 합니다.` })
+  @MaxLength(PASSWORD_MAX_LENGTH, { message: `비밀번호는 최대 ${PASSWORD_MAX_LENGTH}자까지 가능합니다.` })
+  @Matches(PASSWORD_REGEX, { message: PASSWORD_POLICY_MESSAGE })
     newPassword!: string;
 }
 
@@ -118,10 +119,9 @@ export class ResetPasswordReqDto {
     token!: string;
 
   @IsString()
-  @MinLength(8, { message: '비밀번호는 최소 8자 이상이어야 합니다.' })
-  @Matches(/^(?=.*[A-Za-z])(?=.*\d)(?=.*[!@#$%^&*()_+[\]{};':"\\|,.<>/?]).*$/, {
-    message: '비밀번호는 영문, 숫자, 특수문자를 포함해야 합니다.',
-  })
+  @MinLength(PASSWORD_MIN_LENGTH, { message: `비밀번호는 최소 ${PASSWORD_MIN_LENGTH}자 이상이어야 합니다.` })
+  @MaxLength(PASSWORD_MAX_LENGTH, { message: `비밀번호는 최대 ${PASSWORD_MAX_LENGTH}자까지 가능합니다.` })
+  @Matches(PASSWORD_REGEX, { message: PASSWORD_POLICY_MESSAGE })
     newPassword!: string;
 }
 

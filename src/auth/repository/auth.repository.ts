@@ -16,12 +16,4 @@ export class AuthRepository implements IAuthRepository {
       relations: { localAccount: true },
     });
   }
-
-  async saveRefreshToken(userId: string, refreshToken: string): Promise<void> {
-    // TODO: Implement refresh token storage
-    // This could be stored in:
-    // - A separate refresh_tokens table
-    // - Redis for faster access and expiration
-    // - User entity as a field (less secure)
-  }
 }

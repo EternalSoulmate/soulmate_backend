@@ -7,7 +7,6 @@ import sys
 
 # 분리된 모듈 임포트
 import config
-import utils
 from s3_processor import download_file_from_s3, upload_json_to_s3, download_file_from_url
 from emotion_inference import EmotionInferenceProcessor 
 from video_processor import process_video
@@ -33,7 +32,13 @@ def lambda_handler(event: Dict[str, Optional[str]], context: Optional[object]) -
              # 만약 'body'에 JSON 문자열이 통째로 들어오는 경우
              # (API Gateway 매핑 템플릿을 $input.body로 설정한 경우)
              if 'body' in event and isinstance(event['body'], str):
-                 request_body = json.loads(event['body'])
+                 try:
+                     request_body = json.loads(event['body'])
+                 except json.JSONDecodeError as decode_error:
+                     # 이전엔 여기서 잡히지 않은 JSONDecodeError가 그대로 터져서
+                     # 아래 except ValueError/Exception 분기가 의도한
+                     # "잘못된 요청" 메시지 대신 원인 불명의 스택트레이스를 반환했다.
+                     raise ValueError(f"'body'가 유효한 JSON이 아닙니다: {decode_error}") from decode_error
                  video_url_input = request_body.get('videoUrl')
              else:
                  # 표준 비-프록시 호출 (event가 이미 { "videoUrl": "..." } 형태)

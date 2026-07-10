@@ -1,0 +1,261 @@
+import { VideoGateway } from './video.gateway';
+import { VideoService } from './video.service';
+import { IJwtService } from '../../auth/service/auth.service.interface';
+import { VideoStreamStatus } from './type/video.types';
+
+describe('VideoGateway', () => {
+  let gateway: VideoGateway;
+
+  const mockVideoService = {
+    startVideoStream: jest.fn(),
+    stopVideoStream: jest.fn(),
+    processVideoFrame: jest.fn(),
+    processAudioFrame: jest.fn(),
+    getActiveStream: jest.fn(),
+    getStreamStatus: jest.fn(),
+    getAllActiveStreams: jest.fn(),
+  };
+
+  const mockJwtService: jest.Mocked<Pick<IJwtService, 'verifyToken'>> = {
+    verifyToken: jest.fn(),
+  };
+
+  function buildClient(overrides: Partial<{ auth: string; user: { id: string; type: string } }> = {}) {
+    return {
+      id: 'socket-1',
+      connected: true,
+      data: overrides.user ? { user: overrides.user } : {},
+      handshake: {
+        auth: { token: overrides.auth },
+        headers: {},
+      },
+      emit: jest.fn(),
+      join: jest.fn(),
+      leave: jest.fn(),
+      disconnect: jest.fn(),
+      to: jest.fn().mockReturnThis(),
+    } as never;
+  }
+
+  beforeEach(() => {
+    // handleConnection()이 startHeartbeat()로 진짜 setInterval(30초)을 거는데,
+    // 가짜 타이머 없이 두면 각 테스트가 실제 인터벌 핸들을 남겨 Jest 프로세스가
+    // 테스트 종료 후에도 한참 안 끝나는 문제가 있었다.
+    jest.useFakeTimers();
+    jest.clearAllMocks();
+    gateway = new VideoGateway(mockVideoService as unknown as VideoService, mockJwtService as unknown as IJwtService);
+  });
+
+  afterEach(() => {
+    jest.clearAllTimers();
+    jest.useRealTimers();
+  });
+
+  describe('handleConnection', () => {
+    it('authenticates with a valid access token and stores the payload on client.data.user', async () => {
+      const client = buildClient({ auth: 'Bearer valid-token' });
+      mockJwtService.verifyToken.mockResolvedValue({ id: 'user-1', email: 'a@a.com', type: 'access' });
+
+      await gateway.handleConnection(client);
+
+      expect((client as any).data.user).toEqual({ id: 'user-1', email: 'a@a.com', type: 'access' });
+      expect((client as any).emit).toHaveBeenCalledWith('connection-established', { clientId: 'socket-1', userId: 'user-1' });
+      expect((client as any).disconnect).not.toHaveBeenCalled();
+    });
+
+    it('rejects when no token is provided', async () => {
+      const client = buildClient({});
+
+      await gateway.handleConnection(client);
+
+      expect((client as any).emit).toHaveBeenCalledWith('connection-error', expect.any(Object));
+      expect((client as any).disconnect).toHaveBeenCalled();
+      expect(mockJwtService.verifyToken).not.toHaveBeenCalled();
+    });
+
+    it('rejects a refresh token used for socket auth (type !== access)', async () => {
+      const client = buildClient({ auth: 'Bearer refresh-token' });
+      mockJwtService.verifyToken.mockResolvedValue({ id: 'user-1', email: 'a@a.com', type: 'refresh' });
+
+      await gateway.handleConnection(client);
+
+      expect((client as any).emit).toHaveBeenCalledWith('connection-error', expect.any(Object));
+      expect((client as any).disconnect).toHaveBeenCalled();
+    });
+
+    it('rejects and disconnects when token verification throws', async () => {
+      const client = buildClient({ auth: 'Bearer bad-token' });
+      mockJwtService.verifyToken.mockRejectedValue(new Error('invalid signature'));
+
+      await gateway.handleConnection(client);
+
+      expect((client as any).emit).toHaveBeenCalledWith('connection-error', expect.any(Object));
+      expect((client as any).disconnect).toHaveBeenCalled();
+    });
+  });
+
+  describe('handleDisconnect', () => {
+    it('stops the active video stream for the session the client owned', async () => {
+      const client = buildClient({ user: { id: 'user-1', type: 'access' } });
+      mockVideoService.startVideoStream.mockResolvedValue({ sessionId: 'session-1' });
+      await gateway.handleStartVideoStream({ sessionId: 'session-1', userId: 'user-1' } as never, client);
+
+      await gateway.handleDisconnect(client);
+
+      expect(mockVideoService.stopVideoStream).toHaveBeenCalledWith({ sessionId: 'session-1', userId: 'user-1' });
+    });
+
+    it('does nothing beyond stopping the heartbeat when the client had no active session', async () => {
+      const client = buildClient({ user: { id: 'user-1', type: 'access' } });
+
+      await gateway.handleDisconnect(client);
+
+      expect(mockVideoService.stopVideoStream).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('handleStartVideoStream (userId spoofing regression)', () => {
+    it('rejects when the DTO userId does not match the authenticated socket user', async () => {
+      const client = buildClient({ user: { id: 'real-user', type: 'access' } });
+
+      await gateway.handleStartVideoStream({ sessionId: 's1', userId: 'someone-else' } as never, client);
+
+      expect(mockVideoService.startVideoStream).not.toHaveBeenCalled();
+      expect((client as any).emit).toHaveBeenCalledWith('video-stream-error', expect.any(Object));
+    });
+
+    it('starts the stream, joins the room, and registers the client session on success', async () => {
+      const client = buildClient({ user: { id: 'user-1', type: 'access' } });
+      mockVideoService.startVideoStream.mockResolvedValue({ sessionId: 's1', userId: 'user-1' });
+
+      await gateway.handleStartVideoStream({ sessionId: 's1', userId: 'user-1' } as never, client);
+
+      expect((client as any).join).toHaveBeenCalledWith('s1');
+      expect((client as any).emit).toHaveBeenCalledWith('video-stream-started', expect.objectContaining({ sessionId: 's1' }));
+    });
+
+    it('emits video-stream-error when the service throws', async () => {
+      const client = buildClient({ user: { id: 'user-1', type: 'access' } });
+      mockVideoService.startVideoStream.mockRejectedValue(new Error('세션 한도 초과'));
+
+      await gateway.handleStartVideoStream({ sessionId: 's1', userId: 'user-1' } as never, client);
+
+      expect((client as any).emit).toHaveBeenCalledWith('video-stream-error', expect.objectContaining({ error: '세션 한도 초과' }));
+    });
+  });
+
+  describe('handleStopVideoStream (userId spoofing regression)', () => {
+    it('rejects when the DTO userId does not match the authenticated socket user', async () => {
+      const client = buildClient({ user: { id: 'real-user', type: 'access' } });
+
+      await gateway.handleStopVideoStream({ sessionId: 's1', userId: 'someone-else' } as never, client);
+
+      expect(mockVideoService.stopVideoStream).not.toHaveBeenCalled();
+    });
+
+    it('stops the stream, leaves the room, and clears the client session on success', async () => {
+      const client = buildClient({ user: { id: 'user-1', type: 'access' } });
+      mockVideoService.stopVideoStream.mockResolvedValue(undefined);
+
+      await gateway.handleStopVideoStream({ sessionId: 's1', userId: 'user-1' } as never, client);
+
+      expect((client as any).leave).toHaveBeenCalledWith('s1');
+      expect((client as any).emit).toHaveBeenCalledWith('video-stream-stopped', expect.objectContaining({ status: VideoStreamStatus.STOPPED }));
+    });
+  });
+
+  describe('handleAudioFrame / handleVideoFrame (session-injection regression)', () => {
+    it('handleAudioFrame rejects frames for a session the client never started', async () => {
+      const client = buildClient({ user: { id: 'user-1', type: 'access' } });
+
+      await gateway.handleAudioFrame({ sessionId: 'not-mine', frameId: 'f1' } as never, client);
+
+      expect(mockVideoService.processAudioFrame).not.toHaveBeenCalled();
+      expect((client as any).emit).toHaveBeenCalledWith('audio-frame-error', expect.objectContaining({ error: expect.stringContaining('권한') }));
+    });
+
+    it('handleVideoFrame rejects frames for a session the client never started', async () => {
+      const client = buildClient({ user: { id: 'user-1', type: 'access' } });
+
+      await gateway.handleVideoFrame({ sessionId: 'not-mine', frameId: 'f1' } as never, client);
+
+      expect(mockVideoService.processVideoFrame).not.toHaveBeenCalled();
+      expect((client as any).emit).toHaveBeenCalledWith('video-frame-error', expect.objectContaining({ error: expect.stringContaining('권한') }));
+    });
+
+    it('handleAudioFrame processes frames for the client\'s own session and emits stt-transcript', async () => {
+      const client = buildClient({ user: { id: 'user-1', type: 'access' } });
+      mockVideoService.startVideoStream.mockResolvedValue({ sessionId: 's1' });
+      await gateway.handleStartVideoStream({ sessionId: 's1', userId: 'user-1' } as never, client);
+      mockVideoService.processAudioFrame.mockResolvedValue('hello world');
+
+      await gateway.handleAudioFrame({ sessionId: 's1', frameId: 'f1' } as never, client);
+
+      expect((client as any).emit).toHaveBeenCalledWith('stt-transcript', expect.objectContaining({ text: 'hello world' }));
+    });
+
+    it('handleVideoFrame processes frames for the client\'s own session and broadcasts to the room', async () => {
+      const client = buildClient({ user: { id: 'user-1', type: 'access' } });
+      mockVideoService.startVideoStream.mockResolvedValue({ sessionId: 's1' });
+      await gateway.handleStartVideoStream({ sessionId: 's1', userId: 'user-1' } as never, client);
+      mockVideoService.processVideoFrame.mockResolvedValue(undefined);
+
+      await gateway.handleVideoFrame({ sessionId: 's1', frameId: 'f1', frameData: 'x', timestamp: 1 } as never, client);
+
+      expect((client as any).to).toHaveBeenCalledWith('s1');
+    });
+  });
+
+  describe('handleGetStreamStatus (ownership check regression)', () => {
+    it('returns an error status without metadata when the requester does not own the session', async () => {
+      const client = buildClient({ user: { id: 'user-1', type: 'access' } });
+      mockVideoService.getActiveStream.mockReturnValue({ sessionId: 's1', userId: 'someone-else' });
+
+      await gateway.handleGetStreamStatus({ sessionId: 's1' }, client);
+
+      expect((client as any).emit).toHaveBeenCalledWith(
+        'stream-status-response',
+        expect.objectContaining({ status: VideoStreamStatus.ERROR, metadata: null }),
+      );
+    });
+
+    it('returns the real status and metadata when the requester owns the session', async () => {
+      const client = buildClient({ user: { id: 'user-1', type: 'access' } });
+      mockVideoService.getActiveStream.mockReturnValue({ sessionId: 's1', userId: 'user-1' });
+      mockVideoService.getStreamStatus.mockReturnValue(VideoStreamStatus.STREAMING);
+
+      await gateway.handleGetStreamStatus({ sessionId: 's1' }, client);
+
+      expect((client as any).emit).toHaveBeenCalledWith(
+        'stream-status-response',
+        expect.objectContaining({ status: VideoStreamStatus.STREAMING }),
+      );
+    });
+  });
+
+  describe('handleGetActiveStreams (session-enumeration regression)', () => {
+    it('returns an empty list for an unauthenticated client', async () => {
+      const client = buildClient({});
+
+      await gateway.handleGetActiveStreams(client);
+
+      expect((client as any).emit).toHaveBeenCalledWith('active-streams-response', expect.objectContaining({ streams: [], count: 0 }));
+      expect(mockVideoService.getAllActiveStreams).not.toHaveBeenCalled();
+    });
+
+    it('filters the active stream list down to only the requester\'s own sessions', async () => {
+      const client = buildClient({ user: { id: 'user-1', type: 'access' } });
+      mockVideoService.getAllActiveStreams.mockReturnValue([
+        { sessionId: 's1', userId: 'user-1' },
+        { sessionId: 's2', userId: 'other-user' },
+      ]);
+
+      await gateway.handleGetActiveStreams(client);
+
+      expect((client as any).emit).toHaveBeenCalledWith(
+        'active-streams-response',
+        expect.objectContaining({ streams: [{ sessionId: 's1', userId: 'user-1' }], count: 1 }),
+      );
+    });
+  });
+});

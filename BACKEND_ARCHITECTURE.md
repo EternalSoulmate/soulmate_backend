@@ -1020,22 +1020,12 @@ AUTH_RATE_TTL=60000
 
 ### 11.1 전역 예외 필터
 
-> ⚠️ **실제 코드 이슈(2026-07 검증 중 발견, 아직 미수정)**: 이 프로젝트에는 응답 형식이 서로 다른 **전역 예외 필터가 두 개 동시에 등록**되어 있다.
+앱 전체의 에러 응답은 `HttpErrorFilter`(`src/common/exceptions/http-exception.filter.ts`) 하나로 통일되어 있다. `main.ts`에서 `app.useGlobalFilters(new HttpErrorFilter())`로 등록되며, `@Catch()`(인자 없음)로 **모든 예외**를 잡는다:
+- `HttpException`(및 서브클래스): `getStatus()`/`getResponse()`에서 상태코드·메시지·errorCode를 추출.
+- `QueryFailedError`(TypeORM/Postgres 에러): unique violation(`23505`)은 409 CONFLICT로, 그 외는 500 DATABASE_ERROR로 매핑.
+- 그 외 알 수 없는 예외: 500 + 범용 메시지.
 
-1. `HttpErrorFilter` (`src/common/exceptions/http-exception.filter.ts`, `@Catch(HttpException)`) — `main.ts:44`에서 `app.useGlobalFilters(new HttpErrorFilter())`로 등록. `HttpException`(및 그 서브클래스)만 잡는다.
-2. `ExceptionsFilter` (`src/common/filters/exception.filter.ts`, `@Catch()` — 인자 없이 모든 예외를 잡음) — `FiltersModule`이 `{ provide: APP_FILTER, useClass: ExceptionsFilter }`로 등록하고, 이 `FiltersModule`이 `app.module.ts`의 `imports` 배열에 포함되어 있어 역시 전역으로 활성화된다.
-
-두 필터의 응답 스키마가 완전히 다르다:
-```json
-// HttpErrorFilter
-{ "success": false, "message": "...", "errorCode": "ERROR_CODE", "statusCode": 400, "data": null, "timestamp": "..." }
-
-// ExceptionsFilter
-{ "code": 400, "timestamp": "...", "path": "/diaries/5", "method": "PATCH", "message": "...", "error": "SomeExceptionClassName" }
-```
-`HttpException`이 아닌 예외(예: 어딘가에서 안 잡힌 `QueryFailedError`, 일반 `Error`)는 `HttpErrorFilter`가 매칭하지 못하므로 `ExceptionsFilter`가 처리하게 되는데, **`HttpException`인 경우 둘 다 매칭 대상이라 어느 필터가 실제로 응답을 만드는지는 NestJS의 전역 필터 등록 순서(`useGlobalFilters` vs `APP_FILTER` provider) 우선순위에 달려 있고, 이는 문서만으로 확정할 수 없어 직접 실행해서 확인해야 한다** — [섹션 25](#25-실제로-실행배포해봐야만-확인-가능한-부분)에도 기록. 클라이언트(프론트엔드)가 어느 응답 스키마를 기준으로 에러 처리를 구현했는지에 따라 실제 장애로 이어질 수 있는, 배포 전 반드시 확인이 필요한 항목이다.
-
-아래는 `HttpErrorFilter` 기준 응답 형식(이전 문서 내용, `ExceptionsFilter`가 실제로 이긴다면 이 형식이 아닐 수 있음):
+모든 경우 응답 스키마는 하나로 고정된다:
 ```json
 {
   "success": false,
@@ -1046,6 +1036,8 @@ AUTH_RATE_TTL=60000
   "timestamp": "2024-01-01T00:00:00.000Z"
 }
 ```
+
+> 이전엔 이 필터와 별개로 다른 응답 스키마(`{code, path, method, error, ...}`)를 가진 `ExceptionsFilter`가 `FiltersModule`(`APP_FILTER` provider)을 통해 동시에 전역 등록되어 있어서, 어느 쪽이 실제로 응답을 만드는지 코드만 봐서는 결론이 안 나는 상태였다. `HttpErrorFilter`를 `@Catch(HttpException)`에서 `@Catch()`로 확장해 `ExceptionsFilter`의 역할(DB 에러 처리)까지 흡수하고, `FiltersModule`/`ExceptionsFilter` 파일 자체를 삭제해서 이 모호함을 근본적으로 없앴다. 자세한 경위는 [섹션 21.10](#2110-전역-예외-필터가-두-개-동시에-등록되어-있던-문제-발견-후-하나로-통합) 참고.
 
 ### 11.2 로깅
 
@@ -1543,31 +1535,29 @@ POST /users/local → 400 { "message": ["property isVerified should not exist"] 
 
 GitHub Actions가 `production` 타겟으로 이미지를 빌드해서 Docker Hub에 푸시하는 job은 있었지만, 배포 job은 그 이미지를 pull하는 대신 **EC2 서버에서 매번 `development` 타겟으로 재빌드**하고 있었다(`docker-compose.yml`의 `app` 서비스에 `image:`가 없이 `build:`만 있었음). `docker-compose.prod.yml`을 별도로 분리해서 CI가 푸시한 이미지를 그대로 pull해서 실행하도록 배포 스크립트를 고쳤다.
 
-### 21.9 `@Patch(':id')`인데 `:id`를 아무도 읽지 않는 컨트롤러 (문서 검증 중 발견, 아직 미수정)
+### 21.9 `@Patch(':id')`인데 `:id`를 아무도 읽지 않던 컨트롤러 (발견 후 수정)
 
-기존 문서(1~20장)를 실제 코드와 대조하는 과정에서 발견한 것으로, 이번 세션에서 고치지는 않았다. `emotion.controller.ts`:
+문서 1~20장을 실제 코드와 대조하는 과정에서 발견했다. `emotion.controller.ts`:
 
 ```ts
+// 수정 전
 @Patch(':id')
 async updateEmotion(@Query() emotionId: number, @Body() updateEmotionDto: UpdateEmotionDto) {
   return this.emotionService.updateEmotion(emotionId, updateEmotionDto);
 }
-
-@Delete(':id')
-async deleteEmotion(@Query() emotionId: number) {
-  return this.emotionService.deleteEmotion(emotionId);
-}
 ```
 
-라우트는 `:id`라는 경로 파라미터를 선언해놓고, 정작 핸들러는 `@Param('id')`가 아니라 `@Query() emotionId: number`를 받는다. `@Query()`(괄호 안에 키 이름 없이)는 쿼리스트링 전체를 객체로 바인딩하므로, `emotionId`라는 이름의 파라미터 자체가 사실상 쿼리 객체 전체를 받게 되어 타입도 실제로는 `number`가 아니다. 클라이언트가 REST 관례대로 `PATCH /emotion/5`만 호출하면 `id`가 서비스 계층에 전혀 전달되지 않는다 — 동작하게 하려면 `PATCH /emotion/5?emotionId=5`처럼 경로와 쿼리에 값을 중복으로 넣어야 한다.
+라우트는 `:id`라는 경로 파라미터를 선언해놓고, 정작 핸들러는 `@Param('id')`가 아니라 `@Query() emotionId: number`를 받고 있었다. `@Query()`(괄호 안에 키 이름 없이)는 쿼리스트링 전체를 객체로 바인딩하므로, `emotionId`라는 이름의 파라미터 자체가 사실상 쿼리 객체 전체를 받게 되어 타입도 실제로는 `number`가 아니었다. 클라이언트가 REST 관례대로 `PATCH /emotion/5`만 호출하면 `id`가 서비스 계층에 전혀 전달되지 않는 상태였다.
 
-`diaries.controller.ts`의 `updateDiary`/`deleteDiary`는 같은 시점에 정확히 `@Param('id') id: number`로 고쳐졌는데, `emotion.controller.ts`는 이번 하드닝 세션에서 손대지 않은 파일이라 이 패턴이 그대로 남아있던 것으로 보인다. **다이어리 IDOR을 고칠 때 함께 훑었어야 할 파일을 놓친 사례** — "한 곳을 고치면 같은 패턴이 다른 파일에도 있는지 grep으로 확인한다"는 교훈을 남긴다.
+`diaries.controller.ts`의 `updateDiary`/`deleteDiary`는 다이어리 IDOR을 고칠 때 정확히 `@Param('id') id: number`로 고쳐졌는데, `emotion.controller.ts`는 그 시점에 손대지 않은 파일이라 같은 패턴이 그대로 남아있었다 — "한 곳을 고치면 같은 패턴이 다른 파일에도 있는지 grep으로 확인한다"는 교훈을 남겼고, 실제로 다음 세션에서 전체 재검토 중 찾아서 `@Param('id', ParseIntPipe) emotionId: number`로 수정했다.
 
-### 21.10 전역 예외 필터가 두 개 동시에 등록되어 있던 문제 (문서 검증 중 발견, 아직 미수정)
+### 21.10 전역 예외 필터가 두 개 동시에 등록되어 있던 문제 (발견 후 하나로 통합)
 
 `main.ts`가 `app.useGlobalFilters(new HttpErrorFilter())`로 `HttpErrorFilter`를 등록해두었는데, `app.module.ts`의 `imports`에 있는 `FiltersModule`도 `{ provide: APP_FILTER, useClass: ExceptionsFilter }`로 **완전히 다른 응답 스키마를 가진 또 다른 전역 필터**를 등록하고 있었다. 하나는 `{success, message, errorCode, statusCode, data, timestamp}` 형태, 다른 하나는 `{code, timestamp, path, method, message, error, details}` 형태로 필드명부터 다르다.
 
-두 필터 모두 실제로 프로젝트 안에 살아있는 코드이고 둘 다 전역으로 등록돼 있다 보니, 처음엔 "리팩터링하다 남은 죽은 코드겠지"라고 넘겨짚기 쉬웠다. 하지만 `FiltersModule`이 `app.module.ts`의 `imports` 배열에 실제로 포함돼 있는 것을 확인한 순간, **어느 필터가 실제 응답을 만드는지는 NestJS의 전역 필터 우선순위(임퍼러티브 `useGlobalFilters` vs DI 기반 `APP_FILTER`) 문제로 넘어가고, 이건 코드를 아무리 읽어도 결론이 안 나서 실제로 에러를 하나 발생시켜 응답을 눈으로 봐야 확정할 수 있는 부분**이다([섹션 25](#25-실제로-실행배포해봐야만-확인-가능한-부분) 참고). "필터가 하나 등록돼 있다"는 가정 하에 프론트엔드 에러 처리 코드가 짜여 있었다면, 실제로는 다른 스키마의 응답이 오고 있었을 가능성을 배제할 수 없다.
+두 필터 모두 실제로 프로젝트 안에 살아있는 코드이고 둘 다 전역으로 등록돼 있다 보니, 처음엔 "리팩터링하다 남은 죽은 코드겠지"라고 넘겨짚기 쉬웠다. 하지만 `FiltersModule`이 `app.module.ts`의 `imports` 배열에 실제로 포함돼 있는 것을 확인한 순간, 어느 필터가 실제 응답을 만드는지는 NestJS의 전역 필터 우선순위(임퍼러티브 `useGlobalFilters` vs DI 기반 `APP_FILTER`) 문제로 넘어가는데, 코드만 봐서는 결론이 안 나는 애매한 상태였다.
+
+**최종 해결**: 둘 중 하나를 없애는 대신, `HttpErrorFilter`를 `@Catch(HttpException)`에서 `@Catch()`(모든 예외)로 확장해서 `ExceptionsFilter`가 담당하던 역할(TypeORM `QueryFailedError`의 unique violation을 409로 매핑하는 등)까지 흡수했다. 그리고 `FiltersModule`과 `ExceptionsFilter` 파일 자체를 삭제해서 "필터가 두 개 등록된" 모호한 상태 자체를 원천적으로 제거했다. 이제 앱 전체에서 예외 응답 스키마는 `HttpErrorFilter` 하나로만 결정된다.
 
 ---
 
@@ -1669,27 +1659,30 @@ const s3Uri = videoUrl.replace(/^https:\/\/([^.]+)\.s3\.[^.]+\.amazonaws\.com\/(
 
 | 계층 | 방식 | 이걸로 잡히는 버그 | 이걸로 못 잡는 버그 |
 |---|---|---|---|
-| 유닛 테스트 (123개) | 리포지토리/외부 서비스 전부 mock | 권한 체크 로직, 재시도/백오프, 상태 전이, 순수 함수 | DTO 검증 파이프라인 실제 동작, ORM이 실제 SQL 스키마를 만들 수 있는지, 미들웨어 체인 전체 |
+| 유닛 테스트 (232개, 30개 스펙 파일) | 리포지토리/외부 서비스 전부 mock, 일부는 실제 NestJS `TestingModule` DI 컨테이너까지 통과 | 권한 체크 로직, 재시도/백오프, 상태 전이, 순수 함수, **DI 그래프 자체가 해석되는지**(아래 참고) | DTO 검증 파이프라인 실제 동작, ORM이 실제 SQL 스키마를 만들 수 있는지, 미들웨어 체인 전체 |
 | e2e 테스트 (15개) | 실제 Postgres+Redis 컨테이너, 실제 HTTP 요청(supertest) | `ValidationPipe` 실제 검증 결과, TypeORM 컬럼 타입 매핑, unique 제약 위반, 인증 미들웨어~컨트롤러~서비스~DB 전 계층 연동 | (상대적으로) 느리고 외부 인프라 필요 |
 
 21.6(DB 타입 추론 실패)과 21.7(회원가입 400 버그)은 **유닛 테스트만으로는 원리적으로 잡을 수 없는 버그**였다 — 리포지토리를 mock으로 갈아끼우는 순간 "진짜 DB가 이 스키마를 받아들이는가", "진짜 ValidationPipe가 이 DTO를 어떻게 처리하는가"는 테스트 범위 밖으로 나가기 때문이다. 이게 두 계층을 같이 가져가야 하는 이유를 보여주는 가장 직접적인 근거.
+
+**"DI 컨테이너를 실제로 통과시키는 테스트" vs "new로 직접 생성하는 테스트"의 차이**(30.3 참고)도 같은 맥락의 교훈이다. `CryptoService`처럼 `new CryptoService()`로 직접 인스턴스를 만드는 테스트는 생성자 파라미터 타입이 잘못돼도 절대 못 잡는다 — TypeScript가 컴파일은 통과시키고, 직접 `new`로 만들면 그 타입 정보 자체가 아예 필요 없기 때문이다. `Test.createTestingModule({ providers: [CryptoService] }).compile()`처럼 실제 Nest DI 컨테이너를 통과시켜야만 "이 프로바이더가 실제 앱 안에서 조립 가능한가"를 검증할 수 있다.
+
+**커버리지 수치** (2026-07, `npm run test:cov` 실측): 전체 statements 기준 32% → **51%**로 끌어올렸다. `common/databases/**`(DB/Redis/S3 커넥션 클래스)는 실제 연결이 필요해 프로젝트 설정(`package.json`의 `collectCoverageFrom`)에서 애초에 커버리지 계산 대상에서 제외되어 있다. `video.gateway.ts`(15%), `video.service.ts`(19%), `llm.service.ts`(21%)는 각각 1000줄 안팎의 대형 파일이라 핵심 로직(프레임 순서 보장, Buffer 직렬화, LLM 재시도)만 우선 테스트하고 나머지 브랜치는 남겨뒀다 — 100% 커버리지 자체를 목표로 삼지 않고, "이번에 실제로 버그가 있었던 지점"과 "다음에 또 깨지기 쉬운 지점"을 우선순위로 테스트를 추가했다.
 
 ---
 
 ## 25. 실제로 실행/배포해봐야만 확인 가능한 부분
 
-이 문서와 이번 세션의 검증(유닛 테스트, 로컬 Docker로 띄운 Postgres/Redis e2e 테스트, `tsc`/`build`/`lint`)은 전부 **로컬/샌드박스 환경**에서 이루어졌다. 아래는 코드/설정을 아무리 검토해도 정적으로는 확답할 수 없고, 실제 배포 환경에서 돌려봐야만 확인되는 부분이다.
+이 문서와 지금까지의 검증(유닛 테스트, 로컬 Docker로 띄운 Postgres/Redis e2e 테스트, `tsc`/`build`/`lint`)은 전부 **로컬/샌드박스 환경**에서 이루어졌다. 아래는 코드/설정을 아무리 검토해도 정적으로는 확답할 수 없고, 실제 배포 환경에서 돌려봐야만 확인되는 부분이다.
 
-- **외부 API 실통합**: Google Gemini, Google Cloud Speech-to-Text, AWS Lambda(감정분석), 카카오/구글/애플 OAuth — 전부 이번 세션에선 mock으로 로직만 검증했다. 실제 API 키/자격증명으로 호출했을 때의 응답 스키마, 레이턴시, 요금 정책, rate limit 임계값은 실제 배포 후 확인이 필요하다.
+- **외부 API 실통합**: Google Gemini, Google Cloud Speech-to-Text, AWS Lambda(감정분석), 카카오/구글/애플 OAuth — 전부 mock으로 로직만 검증했다. 실제 API 키/자격증명으로 호출했을 때의 응답 스키마, 레이턴시, 요금 정책, rate limit 임계값은 실제 배포 후 확인이 필요하다.
 - **FFmpeg 실행 환경**: `child_process.exec`로 FFmpeg를 호출하는데, 실제 EC2/Docker 컨테이너에 FFmpeg 바이너리가 정확한 버전으로 설치되어 있는지, 대량 동시 세그먼트 처리 시 CPU/메모리 한계가 어디인지는 실제 트래픽으로만 확인 가능.
-- **GitHub Actions 배포 파이프라인 최초 1회 실행**: `docker-image.yml`을 이번에 수정했지만(이미지 재사용, heredoc 변수 치환 버그 수정 등), `DOCKER_USERNAME`/`DOCKER_PASSWORD`/`SSH_PRIVATE_KEY`/`EC2_HOST` 같은 GitHub Secrets가 실제로 유효한지, EC2 서버의 `~/soulmate` 경로에 `docker-compose.prod.yml`이 정상적으로 배치·실행되는지는 실제 push 이후에만 확인된다.
-- **프로덕션 DB 마이그레이션 적용**: 이번 세션에서 작성한 마이그레이션(다이어리 unique 제약, User version 컬럼)은 로컬 신규 컨테이너에서 `synchronize: true`로 스키마가 자동 생성된 상태로만 검증했다. 기존 데이터가 있는 실제 프로덕션 DB에 `npm run db:migrate:run`을 실행했을 때, 이미 같은 (userId, date) 조합의 중복 row가 있으면 unique 제약 추가 마이그레이션이 실패할 수 있다 — 배포 전 기존 데이터에 중복이 있는지 별도 확인이 필요하다.
+- **GitHub Actions 배포 파이프라인 최초 1회 실행**: `docker-image.yml`을 수정했지만(이미지 재사용, heredoc 변수 치환 버그 수정 등), `DOCKER_USERNAME`/`DOCKER_PASSWORD`/`SSH_PRIVATE_KEY`/`EC2_HOST` 같은 GitHub Secrets가 실제로 유효한지, EC2 서버의 `~/soulmate` 경로에 `docker-compose.prod.yml`이 정상적으로 배치·실행되는지는 실제 push 이후에만 확인된다.
+- **프로덕션 DB 마이그레이션 적용**: 작성한 마이그레이션(다이어리 unique 제약, User version 컬럼)은 로컬 신규 컨테이너에서 `synchronize: true`로 스키마가 자동 생성된 상태로만 검증했다. 기존 데이터가 있는 실제 프로덕션 DB에 `npm run db:migrate:run`을 실행했을 때, 이미 같은 (userId, date) 조합의 중복 row가 있으면 unique 제약 추가 마이그레이션이 실패할 수 있다 — 배포 전 기존 데이터에 중복이 있는지 별도 확인이 필요하다.
 - **소켓 재연결/네트워크 불안정 시나리오**: 클라이언트가 모바일 네트워크 전환(WiFi↔LTE) 등으로 재연결할 때 세션 상태가 올바르게 복구되는지는 실제 모바일 환경 테스트가 필요 — 로컬 e2e는 단일 안정적인 연결만 검증했다.
 - **동시 다중 사용자 부하**: `MAX_CONCURRENT_SESSIONS`(50), `MAX_REQUESTS_PER_SECOND`(500) 같은 임계값이 실제 서버 스펙(CPU/메모리/대역폭)에서 적절한 값인지는 부하 테스트(k6, Artillery 등)로 검증이 필요 — 코드 리뷰로는 "로직이 맞는지"만 확인 가능하고 "그 숫자가 실제로 감당 가능한지"는 확인할 수 없다.
 - **수평 확장(멀티 인스턴스) 시 소켓 상태 공유**: 현재 세션 상태가 프로세스 메모리(`Map`/`Set`)에만 있어서, 인스턴스를 2대 이상으로 늘리면 로드밸런서가 같은 클라이언트를 다른 인스턴스로 라우팅했을 때 프레임이 조용히 드롭된다. 이건 코드 레벨에서 이미 알고 있는 한계이고, 실제로 인스턴스를 늘려서 재현/확인해본 것은 아니다(`@socket.io/redis-adapter` 도입 전).
-- **e2e 테스트가 실제 요청 경로를 100% 재현하지 않음(1~20장 대조 검증 중 발견)**: 이번 세션의 `test/auth-users-diaries.e2e-spec.ts`는 `DatabaseModule + AuthModule + UsersModule + DiariesModule`만 조립한 테스트 모듈로 돌렸다. 그런데 실제 `app.module.ts`에는 `SecurityModule`이 등록되어 있고, 이 모듈의 `SecurityMiddleware`가 `auth/login`, `users/email`, `health`를 제외한 **거의 모든 라우트**에 HMAC 서명(`x-signature`/`x-timestamp`/`x-nonce`) 검증을 강제한다(자세한 내용은 [섹션 7.2](#72-보안-미들웨어)). e2e 테스트 모듈은 `SecurityModule`을 포함하지 않았기 때문에 이 미들웨어를 한 번도 거치지 않고 통과했다 — 즉 "다이어리 CRUD/유저 프로필 수정/토큰 갱신이 실제 DB에서 올바르게 동작한다"는 것은 검증됐지만, "실제 프로덕션에서 이 요청들이 HMAC 서명 없이도 통과하는지"는 검증되지 않았다(오히려 코드상으로는 서명 없이는 403이 나야 정상). 배포 전 실제 클라이언트가 이 헤더들을 정확히 어떤 라우트에 붙여서 보내는지, `SecurityModule`을 포함한 풀 스택 e2e를 별도로 돌려서 확인이 필요하다.
-- **전역 예외 필터 두 개(`HttpErrorFilter` vs `ExceptionsFilter`) 중 실제로 응답을 만드는 쪽 확정**: [섹션 11.1](#111-전역-예외-필터), [섹션 21.10](#2110-전역-예외-필터가-두-개-동시에-등록되어-있던-문제-문서-검증-중-발견-아직-미수정)에서 다뤘듯, `main.ts`의 `app.useGlobalFilters()`와 `app.module.ts`의 `FiltersModule`(`APP_FILTER` provider)이 서로 다른 응답 스키마의 필터를 동시에 전역 등록해두고 있다. 실제로 서버를 띄우고 아무 API에서나 400/404 에러를 하나 유발해 응답 바디의 필드명(`success/errorCode` vs `code/error`)을 확인해야 어느 필터가 이기는지 확정할 수 있다 — 문서/코드 정적 분석만으로는 결론을 낼 수 없었다.
-- **`GET /health` 라우트 중복 등록의 실제 동작**: `AppController`와 `HealthController`가 둘 다 `GET /health`를 선언하고 있다([섹션 13.1](#131-헬스체크)). NestJS가 부팅 시 에러를 던지는지, 아니면 조용히 하나만 살아남는지는 실제로 `npm run start:dev`를 띄워서 로그를 봐야 확정할 수 있다 — 이번 세션에선 `tsc`/유닛 테스트만으로는 이 라우팅 충돌을 잡을 수 없었다(컴파일 타임에는 아무 문제가 없기 때문). 참고로 루트 경로 `GET /`는 `security.middleware.ts` 내부에 자체 예외 처리가 있어 서명 헤더 없이도 통과하므로, Docker `HEALTHCHECK`/`docker-compose.yml`의 헬스체크(둘 다 `curl -f http://localhost:3000/`를 사용)는 이 미들웨어에 막히지 않는다 — 다만 `GET /health` 쪽으로 헬스체크 대상을 바꾼다면(NestJS 레벨 exclude 목록에도 `health`가 있으므로) 마찬가지로 안전하다.
+- **e2e 테스트가 실제 요청 경로를 100% 재현하지 않음**: `test/auth-users-diaries.e2e-spec.ts`는 `DatabaseModule + AuthModule + UsersModule + DiariesModule`만 조립한 테스트 모듈로 돌렸다. 그런데 실제 `app.module.ts`에는 `SecurityModule`이 등록되어 있고, 이 모듈의 `SecurityMiddleware`가 `auth/login`, `users/email`, `health`를 제외한 **거의 모든 라우트**에 HMAC 서명(`x-signature`/`x-timestamp`/`x-nonce`) 검증을 강제한다(자세한 내용은 [섹션 7.2](#72-보안-미들웨어)). e2e 테스트 모듈은 `SecurityModule`을 포함하지 않았기 때문에 이 미들웨어를 한 번도 거치지 않고 통과했다 — 즉 "다이어리 CRUD/유저 프로필 수정/토큰 갱신이 실제 DB에서 올바르게 동작한다"는 것은 검증됐지만, "실제 프로덕션에서 이 요청들이 HMAC 서명 없이도 통과하는지"는 검증되지 않았다(오히려 코드상으로는 서명 없이는 403이 나야 정상). 배포 전 실제 클라이언트가 이 헤더들을 정확히 어떤 라우트에 붙여서 보내는지, `SecurityModule`을 포함한 풀 스택 e2e를 별도로 돌려서 확인이 필요하다.
+- **`npm run start:dev`로 실제 부팅 자체를 아직 안 해봤다**: `CryptoService`의 DI 버그(30.3 참고)를 NestJS `TestingModule`로 격리해서 검증하긴 했지만, 이건 "해당 프로바이더 하나가 DI 그래프 안에서 조립 가능한가"만 확인한 것이지 `DatabaseModule`(실제 Postgres 연결), `BullModule`(실제 Redis 큐), `S3Connection`(실제 AWS 자격증명)까지 전부 포함한 **진짜 `AppModule` 전체가 부팅되는지는 아직 실행해보지 않았다**. 배포 전 `npm run start:dev`(또는 `docker compose up`)로 실제 부팅 로그를 반드시 확인해야 한다 — 특히 `SecurityModule`/`CryptoService`/`RedisConnection` 관련 provider 그래프가 실제 환경변수(`HMAC_SECRET_KEY`, `REDIS_HOST` 등)와 함께 문제없이 뜨는지가 핵심이다.
 
 ---
 
@@ -1782,8 +1775,94 @@ CI에서는 여기에 더해 GitHub Actions의 `cache-from: type=gha, cache-to: 
 
 ## 29. NestJS 의존성 주입에서 실제로 겪은 이슈들
 
-**모듈이 같은 Provider를 중복으로 등록하는 문제**: `DatabaseModule`(전역, `@Global()`)이 `RedisConnection`을 export하고 있는데, `AuthModule`도 자기 `providers` 배열에 `RedisConnection`을 별도로 등록하고 있다. NestJS는 "이미 전역으로 제공되고 있어도, 로컬 모듈이 같은 클래스를 `providers`에 다시 넣으면 그 모듈 스코프에서는 새로운 인스턴스를 만든다." 결과적으로 **Redis 연결 인스턴스가 두 개 생겨서 각자 `onModuleInit`에서 별도로 connect를 시도**한다 — 치명적인 버그는 아니지만(ioredis가 같은 서버에 여러 커넥션을 맺는 건 허용됨) 불필요한 리소스 낭비이자, "왜 이 프로젝트에 Redis 연결 로그가 두 번 찍히지?"를 디버깅할 때 헷갈리게 만드는 요인. 실제로 e2e 테스트를 위해 모듈 그래프를 직접 구성하면서(`DatabaseModule + AuthModule + UsersModule + DiariesModule`) 발견했다.
+**모듈이 같은 Provider를 중복으로 등록하는 문제 (발견 후 수정)**: `DatabaseModule`(전역, `@Global()`)이 `RedisConnection`을 export하고 있는데, `AppModule`과 `AuthModule`도 각자 자기 `providers` 배열에 `RedisConnection`을 별도로 등록하고 있었다. NestJS는 "이미 전역으로 제공되고 있어도, 로컬 모듈이 같은 클래스를 `providers`에 다시 넣으면 그 모듈 스코프에서는 새로운 인스턴스를 만든다." 결과적으로 **Redis 연결 인스턴스가 최소 3개 생겨서 각자 `onModuleInit`에서 별도로 connect를 시도**하고 있었다 — 치명적인 버그는 아니지만(ioredis가 같은 서버에 여러 커넥션을 맺는 건 허용됨) 불필요한 리소스 낭비이자, "왜 이 프로젝트에 Redis 연결 로그가 여러 번 찍히지?"를 디버깅할 때 헷갈리게 만드는 요인이었다. e2e 테스트를 위해 모듈 그래프를 직접 구성하면서(`DatabaseModule + AuthModule + UsersModule + DiariesModule`) 발견했고, 이후 `AppModule`/`AuthModule`의 중복 `providers` 등록을 제거해서 `DatabaseModule`(전역) 하나만 남겼다.
 
 **`ConfigModule.forRoot()`가 여러 모듈에서 중복 호출되는 문제**: `AppModule`, `AuthModule`이 각각 독립적으로 `ConfigModule.forRoot()`를 호출한다. NestJS의 `ConfigModule`은 이런 다중 호출을 견디도록 설계되어 있어서 크래시하지는 않지만, `isGlobal: true`를 준 곳과 안 준 곳이 섞여 있으면 "어느 인스턴스의 설정이 실제로 쓰이는가"가 모듈 임포트 순서에 좌우될 수 있다. e2e 테스트에서 `AppModule` 전체 대신 필요한 모듈만 골라 조합할 때 이 구조를 직접 마주하고 이해해야 했다.
 
-**Optional 의존성은 `?:` 타입만으로는 부족하다**: `AuthGuard`의 생성자가 `configService?: ConfigService`, `redisConnection?: RedisConnection`으로 TypeScript 옵셔널 파라미터 문법을 쓰고 있는데, 이건 **컴파일 타임 타입 힌트일 뿐 NestJS DI 컨테이너에게 "없어도 된다"고 알려주는 게 아니다.** 진짜로 선택적 의존성을 만들려면 `@Optional()` 데코레이터가 필요하다(이 프로젝트는 실제로 `ConfigModule`/`RedisConnection`을 항상 같이 등록해서 문제가 드러나진 않았지만, 만약 이 모듈들을 뺀 상태로 `AuthGuard`를 단독으로 조립하면 "Nest can't resolve dependencies" 에러가 난다). e2e 테스트용 모듈을 조립하면서 실제로 이 차이를 체감했다.
+**Optional 의존성은 `?:` 타입만으로는 부족하다 — 실제로 앱 부팅을 막는 버그로 이어진 사례**: `AuthGuard`의 생성자가 `configService?: ConfigService`, `redisConnection?: RedisConnection`으로 TypeScript 옵셔널 파라미터 문법을 쓰고 있는데, 이건 **컴파일 타임 타입 힌트일 뿐 NestJS DI 컨테이너에게 "없어도 된다"고 알려주는 게 아니다.** 진짜로 선택적 의존성을 만들려면 `@Optional()` 데코레이터가 필요하다. `AuthGuard`는 실제로 `ConfigModule`/`RedisConnection`을 항상 같이 등록해서 이 문제가 드러나지 않았지만, **`CryptoService`는 같은 패턴에서 실제로 터졌다** — 자세한 경위는 [섹션 30.3](#303-cryptoservice의-di-타입-버그-전체-세션-중-가장-치명적이었던-발견)에서 다룬다. e2e 테스트용 모듈을 조립하면서 이 차이를 체감했던 지식이, 나중에 진짜 부팅 실패 버그를 알아보고 정확히 진단하는 데 그대로 쓰였다.
+
+---
+
+## 30. 전수 재검토 세션 — 코드베이스 전체를 다시 훑어서 찾은 버그들
+
+앞선 세션들이 "핵심 흐름 위주"의 하드닝이었다면, 이 세션은 **src 전체 100여 개 파일과 Lambda(Python) 코드를 예외 없이 전부 다시 읽는** 전수 점검이었다. 방식은 이랬다:
+
+1. 4개의 독립적인 서브 에이전트를 병렬로 띄워서 각각 `auth+users`, `diaries+emotion`, `socket/video+socket/llm`, `common 인프라+Lambda`를 전담시켜 아직 안 읽은 파일을 전부 읽고 버그/설계 이슈를 보고하게 했다.
+2. 보고된 항목을 심각도순으로 직접 고쳤고, 매 수정 후 `tsc --noEmit` + 관련 유닛 테스트로 회귀를 확인했다.
+3. **모든 수정이 끝난 뒤, 똑같은 4개 영역을 다시 한번 별도의 에이전트로 재검토시켰다** — "내가 설명한 변경사항이 실제로 코드에 반영됐는가"와 "새로 발견되는 문제는 없는가"를 동시에 검증하는 이중 확인 절차. 이 2차 재검토에서 실제로 심각한 버그(30.3)를 하나 더 찾아냈다.
+
+이 절차 자체가 "왜 코드 리뷰를 한 번으로 끝내지 않고 이중으로 했는가"에 대한 답이 될 수 있다 — 사람이든 AI든 자기가 방금 짠 코드를 스스로 검증하면 확증 편향이 생기기 쉬운데, 독립된 관점으로 한 번 더 보는 절차를 넣어서 그걸 줄이려 한 시도다.
+
+### 30.1 카카오 로그인 계정 충돌 버그 (심각도 높음, 계정 탈취 가능)
+
+`auth.kakao.service.ts`가 카카오 이메일 동의를 거부한 사용자를 위해 만든 폴백 로직:
+```ts
+} else if (kakaoAccount?.profile?.nickname) {
+  email = `${nickname}@kakao.com`;   // 닉네임을 이메일 자리에 그대로 사용
+}
+```
+카카오 닉네임은 유니크하지 않다. 서로 다른 두 사용자가 같은 닉네임("김철수" 등)을 쓰면 똑같은 `email` 값이 생성되고, 이 서비스는 이메일 하나로 provider 간 계정을 매칭하는 구조라(`auth.service.ts`의 `findUserbyEmail`) **나중에 로그인한 사람이 먼저 만들어진 계정에 그대로 로그인**하게 된다. 닉네임 폴백을 완전히 제거하고, 이메일 미동의 시 `kakao_user_{고유ID}@kakao.com`(카카오가 발급하는 유저 ID는 유니크함)로만 폴백하도록 고쳤다. 같은 김에 카카오/구글 양쪽에 이메일 검증 플래그(`is_email_verified`, `verified_email`)도 체크하도록 추가했다 — 검증 안 된 이메일을 그대로 신뢰하면 마찬가지로 계정 충돌 경로가 열리기 때문이다. Apple 쪽은 애초에 id_token을 서명 검증 없이 디코드만 하고 있어서, 최소한 `iss`(발급자)/`aud`(내 클라이언트 ID인지)/`exp`(만료)/`email_verified` 클레임 검증을 추가했다(완전한 JWKS 기반 서명 검증은 `jwks-rsa` 같은 새 의존성이 필요해 이번 범위에서는 보류 — 다만 이 id_token은 클라이언트가 아니라 Apple의 `/auth/token` 엔드포인트에서 서버-서버 TLS로 직접 받은 응답이라, 위조 경로 자체는 원천적으로 제한적이라는 점도 같이 확인했다).
+
+### 30.2 Bull 큐 Buffer 직렬화 버그 — 영상 세그먼트 병합이 사실상 항상 실패하고 있었다
+
+`video.service.ts`의 세그먼트 업로드 코드에는 이런 주석이 있었다: `// Remove base64 serialization for efficiency`. Buffer를 그대로 Bull job data에 넣어 큐에 밀어넣고 있었는데, Bull은 Redis를 백엔드로 쓰고 job data는 저장 시 `JSON.stringify`를 거친다. Node의 `Buffer`를 JSON으로 직렬화하면 `{ type: 'Buffer', data: [...] }` 형태의 평범한 객체가 되고, 워커(`video-processing.processor.ts`)가 이걸 다시 `Buffer` 인스턴스로 복원하는 코드가 없었다 — 그 결과 `fs.writeFileSync(framePath, frameBuffer)`가 Buffer도 문자열도 아닌 이상한 shape을 받아 `TypeError`를 던지고, **세그먼트마다 FFmpeg 병합이 실패**했을 것으로 보인다(감정분석 결과가 전혀 안 쌓이거나 영상이 저장 안 되는 형태로 증상이 나타났을 가능성이 높다). "효율화"를 위해 base64 직렬화를 없앤 과거 결정이 정확히 이 버그를 만든 원인이었다 — 직렬화 경계(메모리 안의 Buffer ↔ Redis에 저장되는 JSON)를 넘나들 때는 항상 실제 왕복을 의심해봐야 한다는 교훈.
+
+수정: `frame.frameBuffer.toString('base64')`로 큐에 넣고, 워커에서 `Buffer.from(frames[i].frameBuffer, 'base64')`로 복원. 여기에 더해 두 가지를 같이 고쳤다:
+- **프레임 순서 보장**: 소켓 프레임은 TCP상으로는 순서대로 도착하지만, NestJS `ValidationPipe`가 비동기이기 때문에 검증이 끝나 핸들러 본문이 실행되는 순서가 도착 순서와 달라질 수 있다. `sequenceNumber` 필드가 원래 DTO에 있었는데 실제로는 아무 데도 안 쓰이고 있었다 — 세그먼트 업로드 직전에 `frames.sort((a,b) => a.metadata.sequenceNumber - b.metadata.sequenceNumber)`로 정렬하고, 시퀀스 갭(프레임 유실)이 감지되면 경고 로그를 남기도록 추가했다.
+- **Bull job 재시도 정책**: `videoQueue.add()`에 `attempts: 3, backoff: exponential 2000ms, removeOnComplete/removeOnFail`이 전혀 설정돼 있지 않아서, 실패한 세그먼트는 재시도 없이 영구 실패 상태로 Redis에 계속 쌓이고 있었다. `@OnQueueFailed`/`@OnQueueStalled` 리스너도 추가해서 실패/멈춤이 최소한 로그에는 남게 했다.
+
+### 30.3 `CryptoService`의 DI 타입 버그 — 전체 세션 중 가장 치명적이었던 발견
+
+2차 재검토 에이전트가 찾아낸 버그다. `crypto.service.ts`의 생성자:
+```ts
+interface RedisConnection {           // 진짜 클래스가 아니라 이 파일 안에서만 쓰는 동명의 로컬 interface
+  getConnection(): { get(...): ...; set(...): ... };
+}
+...
+constructor(private readonly redisConnection?: RedisConnection) { ... }
+```
+`redisConnect.ts`의 진짜 `RedisConnection` 클래스를 import하는 대신, 같은 이름의 **로컬 interface를 새로 선언**해서 타입으로 썼다. TypeScript interface는 런타임에 완전히 소거되기 때문에, NestJS가 `emitDecoratorMetadata`로 이 생성자 파라미터의 타입을 리플렉션할 때 `Object`(아무 정보 없음)로 찍힌다 — 즉 Nest DI 컨테이너 입장에서는 "무엇을 주입해야 하는지 알 수 없는 파라미터"가 되고, `@Optional()` 데코레이터도 없어서(TS의 `?:`는 DI에 아무 의미가 없다 — [섹션 29](#29-nestjs-의존성-주입에서-실제로-겪은-이슈들) 참고) 필수 의존성으로 취급된다.
+
+**왜 지금까지 안 터졌는가**: `CryptoService`를 실제로 주입해서 쓰는 `SecurityMiddleware`/`SecurityModule`이 최근 세션 전까지는 `app.module.ts`의 `imports` 배열에 없었다. NestJS는 모듈이 실제로 임포트되어야 그 안의 프로바이더를 인스턴스화하므로, `SecurityModule`을 연결하기 전까지는 이 생성자가 한 번도 실행될 일이 없어 버그가 잠들어 있었다. 이번 하드닝 과정에서 `SecurityModule`을 `AppModule`에 실제로 연결하는 순간, **이 생성자가 부팅 시 즉시 실행되며 `UnknownDependenciesException`을 던져 앱 전체가 뜨지 못하는 상태**가 됐다.
+
+**어떻게 검증했는가**: 기존 `crypto.service.spec.ts`는 `new CryptoService()`로 직접 인스턴스를 만드는 테스트였다 — 이건 Nest DI를 완전히 우회하기 때문에 생성자 타입이 잘못돼도 절대 못 잡는다. 진짜 `Test.createTestingModule({ providers: [CryptoService] }).compile()`로 Nest DI 컨테이너를 실제로 통과시켜야만 이 클래스의 "조립 가능성" 자체를 검증할 수 있다(2차 재검토 에이전트는 이걸 스크래치패드의 임시 스크립트로 먼저 실증했고, 나는 이후 이 검증을 정식 회귀 테스트로 `crypto.service.spec.ts`에 추가했다). "유닛 테스트가 초록불이어도 앱이 안 뜰 수 있다"를 보여주는 가장 직접적인 사례 — `new`로 직접 생성하는 테스트와 실제 DI 컨테이너를 통과하는 테스트는 검증 범위가 다르다는 걸 이번 세션에서 제대로 체감했다.
+
+수정은 실제 `RedisConnection` 클래스를 import하고 `@Optional()` 데코레이터를 명시하는 것으로 끝났다 — 원인 진단이 어려웠지 수정 자체는 두 줄이었다.
+
+### 30.4 Lambda(Python) SSRF 취약점
+
+`public/lambda_soulmate/s3_processor.py`의 `download_file_from_url(url, local_path)`는 `requests.get(url, stream=True)`로 **클라이언트가 보낸 임의의 URL을 그대로 fetch**하고 있었다 — 스킴 제한도, 내부망 IP 차단도 없었다. 이 Lambda는 API Gateway로 노출되는데(`AI_API_GATEWAY_URL`), 정상적인 백엔드 호출 경로에서는 `videoUrl`이 항상 백엔드가 만든 `s3://` URI라 이 함수가 안 타지만, API Gateway 엔드포인트 자체가 다른 인증 없이 발견 가능하다면 **누군가 `videoUrl`에 `http://169.254.169.254/latest/meta-data/iam/security-credentials/...`(AWS 메타데이터 엔드포인트) 같은 내부 주소를 넣어 Lambda의 IAM 자격증명을 탈취**하거나 내부망을 스캔하는 고전적인 SSRF 공격이 가능한 구조였다.
+
+`_assert_safe_url()` 함수를 추가해서 (1) `http`/`https` 스킴만 허용, (2) 호스트명을 `socket.getaddrinfo`로 실제 resolve한 뒤 `ipaddress` 모듈로 사설/루프백/링크로컬/예약/멀티캐스트 대역인지 검사해서 차단, (3) 리다이렉트를 아예 허용하지 않도록(`allow_redirects=False`) 막았다(리다이렉트를 허용하면 최초 URL은 안전해도 302로 내부 주소로 튈 수 있어서 검증을 우회당할 수 있다). 이 검사는 `download_file_from_url()` 진입 시점에 무조건 실행된다.
+
+같은 Lambda 코드를 훑다가 완전히 죽은 중복 구현체(`main.py` — PyTorch 구버전 모델을 참조하는 별개의 `lambda_handler`, `Dockerfile`의 `CMD`는 `lambda_function.lambda_handler`를 가리키므로 절대 실행 안 됨)와 안 쓰이는 유틸 모듈(`utils.py`)도 발견해서 삭제했다. Dockerfile의 `COPY` 목록에서 삭제된 파일들을 정리하는 과정에서 `COPY utils.py .` 한 줄을 처음에 빠뜨렸는데(존재하지 않는 파일을 COPY하면 빌드 자체가 실패한다), 2차 재검토에서 이것도 잡아냈다.
+
+### 30.5 소켓 프레임 주입 — 다른 사용자 세션에 프레임을 밀어넣을 수 있던 문제
+
+같은 하드닝 흐름에서 `start-video-stream`/`stop-video-stream`/`get-stream-status`/`get-active-streams` 핸들러에는 "요청자가 그 세션의 실제 소유자인가"를 확인하는 로직을 넣었는데, **`video-frame`/`audio-frame` 핸들러 두 개만 이 검증이 빠져 있었다**. `VideoFrameDto`/`AudioFrameDto`는 `sessionId`만 받고 이게 호출자 소유인지 확인하지 않았기 때문에, 다른 사람의 `sessionId`를 알아내면(추측하거나 어떤 경로로든 노출되면) 그 세션에 프레임을 주입해서 `video-frame-display`로 그 세션의 room에 방송되게 하거나, 가짜 음성 프레임을 STT/대화 히스토리에 밀어넣을 수 있는 구조였다. 이것도 2차 재검토에서 "다른 핸들러들과의 일관성"을 확인하다가 발견됐다 — `client.data.user.id`만으로는 부족하고, `start-video-stream` 때 서버가 기록해둔 `clientSessions`(소켓ID → 세션ID 맵)와 대조해서 "이 소켓이 실제로 이 세션을 시작했는가"까지 확인해야 완전한 검증이 된다는 걸 다른 핸들러들이 이미 보여주고 있었는데, 두 핸들러만 그 패턴을 안 따르고 있었던 것.
+
+### 30.6 그 외 발견 및 수정한 것들 (요약)
+
+- **일기 `advice` 필드 XSS sanitize 누락**: `todayDiary`에는 이미 있던 HTML 이스케이프가 `advice`(같은 자유 텍스트 필드)에는 빠져 있었다. 반대로 `image`/`singURL`은 원래 `@IsString()`이라 임의 문자열이 그대로 저장될 수 있었는데, 여기에 이스케이프를 걸면 정상 URL이 깨지므로 `@IsUrl()`로 형식 자체를 검증하는 쪽으로 고쳤다 — 필드의 의미(자유 텍스트 vs URL)에 따라 다른 방어 전략을 적용해야 한다는 사례.
+- **일기 날짜/페이지네이션 파라미터의 NaN 우회**: `@Query('year') year: string`을 `parseInt`만 거쳐 쓰던 컨트롤러들에서, `year=abc` 같은 값이 `NaN`이 되어도 `NaN < 2000` 같은 비교가 전부 `false`라 범위 검증을 그냥 통과해버렸다. `class-validator` 기반 쿼리 DTO(`GetDiariesQueryDto`, `GetDiaryByMonthQueryDto`, `GetDiaryByDateQueryDto`)로 교체해서 원천 차단했고, 월별 조회(`getDiaryByMonth`)에는 애초에 날짜 범위 검증 자체가 없던 것도 함께 추가했다.
+- **대기열에 들어간 세션이 `aiProcessingEnabled`/`maxDuration` 설정을 잃어버리는 문제**: `MAX_CONCURRENT_SESSIONS`를 넘겨 대기열(`WaitingQueueItem`)에 들어갔던 세션이 나중에 실제로 시작될 때 원래 요청했던 AI 처리 여부/최대 시간 설정이 사라지고 기본값으로 돌아가고 있었다 — 대기열 아이템 타입에 두 필드를 추가하고 전달 경로를 이어줬다.
+- **비밀번호 정책 이중 검증 불일치**: DTO의 `@Matches` 정규식과 `users.service.ts`의 수동 검증이 서로 다른 기준(하나는 특수문자 필수, 하나는 대소문자 필수)이라 같은 비밀번호가 한쪽은 통과·한쪽은 거부되는 모순이 있었다. `password.policy.ts`를 새로 만들어 정규식/길이 상수를 한 곳에서만 정의하고, DTO 6곳 + 서비스 레이어 + 테스트 시딩 스크립트(`user.seeding.ts`)까지 전부 이걸 참조하도록 통일했다.
+- **전역 예외 필터 중복 등록**: `HttpErrorFilter`(`@Catch(HttpException)`)와 `ExceptionsFilter`(`@Catch()`, 다른 응답 스키마)가 동시에 전역 등록되어 있어 실제로 어느 쪽이 응답을 만드는지 코드만 봐서는 알 수 없었다. `HttpErrorFilter`를 `@Catch()`로 확장해서 `QueryFailedError` 처리까지 흡수하고, 나머지 필터/모듈 파일을 삭제해서 모호함 자체를 없앴다.
+- **`GET /health` 라우트 중복 등록**: `AppController`와 `HealthController`가 같은 경로를 각자 선언하고 있었다. DB만 체크하는 `AppController` 쪽 핸들러를 제거하고, DB+Redis를 모두 체크하는 `HealthController` 쪽만 남겼다.
+- **`emotion.controller.ts`의 `@Query() emotionId` 버그**: `PATCH/DELETE /emotion/:id`가 경로 파라미터를 선언해놓고 실제로는 `@Param('id')`가 아니라 `@Query() emotionId`를 받고 있어서 경로의 id가 서비스에 전혀 전달되지 않고 있었다. `@Param('id', ParseIntPipe)`로 수정.
+- **`RedisConnection` 중복 provider 등록**: `DatabaseModule`(전역)이 이미 제공하는데 `AppModule`/`AuthModule`이 각자 또 등록해서 Redis 커넥션이 최소 3개 열리고 있었다. 중복 등록을 제거해서 전역 인스턴스 하나로 통일.
+- **`main.ts`의 미처리 Promise**: `bootstrap()` 호출에 `.catch()`가 없어서 부팅 실패 시 스택트레이스가 불명확하게 죽을 수 있었다. `.catch(err => { console.error(err); process.exit(1); })` 추가.
+- **`redisConnect.ts`의 `getConnection()`이 초기화 전 호출되면 조용히 `undefined`를 반환**하던 것을, 원인을 바로 알 수 있는 명시적 에러를 던지도록 수정.
+- **S3 프로필 이미지 업로드의 MIME/파일명 검증**: `saveUserImage()`가 클라이언트가 보낸 `originalname`을 S3 키에 그대로 쓰고 있어서 URL이 깨질 수 있는 문자가 섞일 위험이 있었다. 허용 MIME 목록 검증(컨트롤러의 `FileInterceptor` fileFilter와는 별개로 서비스 레이어에서도 심층 방어) + 랜덤 UUID 기반 키로 교체.
+- **S3 세션 정리 시 페이지네이션 누락**: `ListObjectsV2`는 한 번에 최대 1000개까지만 반환하는데 `ContinuationToken` 처리가 없어서, 화상통화 세션이 1000개 넘는 프레임을 업로드했다면 나머지가 영구히 S3에 orphan으로 남고 있었다. 페이지네이션 + 1000개 단위 배치 삭제로 수정.
+- **이메일 서비스 초기화 실패가 서버 전체 부팅을 막던 문제**: `EmailService.onModuleInit()`에서 `transporter.verify()`(Gmail 실제 네트워크 핸드셰이크)가 실패하면 예외를 던져 서버 전체가 못 떴다. 부가 기능(이메일 발송) 하나 때문에 화상통화 서비스 전체가 죽는 건 과하다고 판단해서, 검증 실패는 경고 로그만 남기고 부팅은 계속하도록 완화했다(실제 발송 시점에 여전히 실패는 감지된다).
+- **`python.pipeline.ts`의 방치된 버그 2건**: Bull 프로세서 close 콜백 안에서 `JSON.parse`가 실패하면 try/catch 밖이라 unhandled exception이 될 수 있었고, 서브프로세스가 멈춰도(hang) 타임아웃이 없어 Promise가 영원히 대기했다. 둘 다 고쳤다(이 클래스는 현재 어디서도 실제로 호출되지 않는 미연결 상태지만, 죽은 스텁이 아니라 완성도 있는 유틸리티라 판단해 삭제 대신 수정하는 쪽을 택했다).
+- **`Express.Request.user`/`Socket.data.user`의 암묵적 `any`**: `getRequest()`를 타입 인자 없이 호출하던 곳들(`AuthGuard`, `GetUser` 데코레이터)에 `getRequest<Request>()`로 명시하고, `src/common/types/express.d.ts`로 `Express.Request.user: VerifyTokenPayload` 전역 타입 보강을 추가했다. 소켓 쪽도 `Socket<..., VideoSocketData>` 제네릭을 명시해서 `client.data.user` 접근이 타입 체크를 받도록 했다. LLM 응답 JSON(`JSON.parse()` 4곳)도 `Partial<DiaryGenerationResponse>` 등으로 캐스팅해서 최소한 필드명 오타는 컴파일 타임에 잡히게 했다(다만 이건 `as` 캐스팅이라 실제 런타임 검증은 아니다 — 진짜 안전하게 하려면 zod 같은 런타임 스키마 검증이 필요하고, 이번 세션에서는 "런타임 검증까지" 대신 "일단 any 제거 + 오타 방지" 수준에서 범위를 정했다).
+- **죽은 코드 대량 정리**: `video.handler.ts`/`video.exception.ts`(아무도 안 쓰는 스텁/예외 클래스), `diaries.validation.ts`(버그 있는 죽은 검증 로직), `users.swagger.ts`/`auth.dto.ts`/`signup.dto.ts`/`user-update.dto.ts`(죽은 파일), `UserAlreadyExistsException`/`IAuthRepository.saveRefreshToken`(죽은 스텁), `getDiaryByDate.dto.ts`의 `GetDiaryByDateRequestDto`(죽은 클래스, 나중엔 파일 전체가 죽어서 삭제), Lambda의 `main.py`/`utils.py`.
+
+### 30.7 이 세션에서도 여전히 남겨둔 것들
+
+- `auth.controller.ts`의 소셜 콜백 핸들러(`@Query('code') code: string`)는 검증 없는 원시 파라미터를 받지만, 이 값은 그대로 JSON으로 echo만 되고 실제 로그인/신뢰 판단에는 쓰이지 않아 우선순위를 낮게 뒀다.
+- `users.service.ts`의 `changePassword()`와 `updateUser()`가 "현재 비밀번호 검증 + 재해시" 로직을 거의 동일하게 중복 구현하고 있다 — 버그는 아니지만 리팩터링 여지로 남겨뒀다.
+- `emotion` 도메인은 소유권(userId) 개념 자체가 없는 전역 마스터 데이터라 IDOR 검증 대상이 아니지만, `@UseGuards(AuthGuard)`만 있고 role 기반 접근 제어가 없어서 인증된 사용자라면 누구나 감정 카탈로그를 생성/수정/삭제할 수 있다 — 관리자 전용 리소스라면 별도 권한 체계가 필요하다는 점을 남겨둔다.
+- `python.pipeline.ts`(`PythonPipeline`)는 여전히 `app.module.ts`의 어느 모듈에서도 실제로 연결되어 있지 않다 — 버그는 다 고쳤지만 "죽은 코드인가 미래를 위해 남겨둔 유틸인가"는 실제 서비스 오너만 답할 수 있는 질문이라 판단을 보류했다.

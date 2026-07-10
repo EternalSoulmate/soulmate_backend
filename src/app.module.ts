@@ -2,7 +2,6 @@ import { Module } from '@nestjs/common';
 import { HealthController } from './common/health/health.controller';
 import { BullModule } from '@nestjs/bull';
 import { DatabaseModule } from './common/databases/database.module';
-import { FiltersModule } from './common/filters/filters.module';
 import { AuthModule } from './auth/auth.module';
 import { AppController } from './app.controller';
 import { AppService } from './app.service';
@@ -17,7 +16,6 @@ import { LlmModule } from './socket/llm/llm.module';
 import { EventEmitterModule } from '@nestjs/event-emitter';
 import envConfig from './common/config/env.config';
 import { SecurityModule } from './common/security/security.module';
-import { RedisConnection } from './common/databases/redis/redisConnect';
 import { getIntEnv } from './common/config/env.util';
 
 @Module({
@@ -35,7 +33,6 @@ import { getIntEnv } from './common/config/env.util';
       },
     }),
     DatabaseModule,
-    FiltersModule,
     AuthModule,
     UsersModule,
     DiariesModule,
@@ -46,6 +43,9 @@ import { getIntEnv } from './common/config/env.util';
     SecurityModule,
   ],
   controllers: [AppController, HealthController],
-  providers: [AppService, RedisConnection],
+  // RedisConnection은 DatabaseModule(@Global())이 이미 전역으로 제공하므로
+  // 여기서 다시 provider로 등록하지 않는다 — 예전엔 AppModule/AuthModule이
+  // 각자 별도로 등록해서 프로세스당 최소 3개의 독립 Redis 커넥션 풀이 열렸다.
+  providers: [AppService],
 })
 export class AppModule {}

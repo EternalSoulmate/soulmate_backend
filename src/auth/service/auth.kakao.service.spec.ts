@@ -9,15 +9,15 @@ describe('AuthKakaoService', () => {
 
   beforeEach(() => {
     jest.clearAllMocks();
-    service = new AuthKakaoService({} as never);
+    service = new AuthKakaoService();
     mockedAxios.post.mockResolvedValue({ data: { access_token: 'kakao-access-token' } });
   });
 
-  it('uses the kakao_account email when present', async () => {
+  it('uses the kakao_account email when it is verified', async () => {
     mockedAxios.get.mockResolvedValue({
       data: {
         id: 123,
-        kakao_account: { email: 'user@kakao.com', profile: { nickname: 'nick' } },
+        kakao_account: { email: 'user@kakao.com', is_email_verified: true },
       },
     });
 
@@ -26,20 +26,33 @@ describe('AuthKakaoService', () => {
     expect(email).toBe('user@kakao.com');
   });
 
-  it('falls back to nickname@kakao.com when no email is provided', async () => {
+  it('falls back to kakao_user_{id}@kakao.com when the email is not verified', async () => {
     mockedAxios.get.mockResolvedValue({
       data: {
         id: 123,
+        kakao_account: { email: 'user@kakao.com', is_email_verified: false },
+      },
+    });
+
+    const email = await service.getSocialEmail('code');
+
+    expect(email).toBe('kakao_user_123@kakao.com');
+  });
+
+  it('never falls back to a nickname-derived email (nickname is not unique)', async () => {
+    mockedAxios.get.mockResolvedValue({
+      data: {
+        id: 456,
         kakao_account: { profile: { nickname: 'nick' } },
       },
     });
 
     const email = await service.getSocialEmail('code');
 
-    expect(email).toBe('nick@kakao.com');
+    expect(email).toBe('kakao_user_456@kakao.com');
   });
 
-  it('falls back to kakao_user_{id}@kakao.com when no email or nickname is available', async () => {
+  it('falls back to kakao_user_{id}@kakao.com when no email is available', async () => {
     mockedAxios.get.mockResolvedValue({
       data: { id: 999, kakao_account: {} },
     });

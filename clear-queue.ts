@@ -20,7 +20,7 @@ async function clearQueue() {
 
   try {
     const jobCounts = await videoQueue.getJobCounts();
-    console.log(`[Queue Clear] Clearing 'video-processing' queue. Current job counts:`, jobCounts);
+    console.log('[Queue Clear] Clearing \'video-processing\' queue. Current job counts:', jobCounts);
 
     await videoQueue.empty(); // 모든 작업 삭제
     await videoQueue.clean(0, 'completed'); // 완료된 작업 정리
@@ -30,9 +30,9 @@ async function clearQueue() {
     await videoQueue.clean(0, 'wait'); // 대기 중인 작업 정리
 
     const newJobCounts = await videoQueue.getJobCounts();
-    console.log(`[Queue Clear] 'video-processing' queue cleared. New job counts:`, newJobCounts);
+    console.log('[Queue Clear] \'video-processing\' queue cleared. New job counts:', newJobCounts);
   } catch (error) {
-    console.error(`[Queue Clear] Error clearing queue:`, error);
+    console.error('[Queue Clear] Error clearing queue:', error);
   } finally {
     await videoQueue.close();
   }

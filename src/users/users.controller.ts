@@ -22,6 +22,8 @@ import {
 import {
   EmailVerificationResDto,
   SendEmailVerificationCodeResDto,
+  SendEmailVerificationCodeReqDto,
+  VerifyEmailCodeReqDto,
 } from './dto/emailAvailable';
 import { AuthGuard } from '../auth/common/auth.guard';
 import { UpdateUserReqDto, UpdateUserResDto, ChangePasswordReqDto, ChangePasswordResDto, RequestPasswordResetReqDto, RequestPasswordResetResDto, ResetPasswordReqDto, ResetPasswordResDto } from './dto/updateUser';
@@ -45,9 +47,9 @@ export class UsersController {
 
   @Get('email')
   async sendEmailVerificationCode(
-    @Query('email') email: string,
+    @Query() query: SendEmailVerificationCodeReqDto,
   ): Promise<SendEmailVerificationCodeResDto> {
-    return this.usersService.sendEmailVerificationCode(email);
+    return this.usersService.sendEmailVerificationCode(query.email);
   }
 
   @Post('local')
@@ -99,12 +101,11 @@ export class UsersController {
 
   @Post('email')
   async verifyEmailVerificationCode(
-    @Query('email') email: string,
-      @Query('verificationCode') verificationCode: string,
+    @Query() query: VerifyEmailCodeReqDto,
   ): Promise<EmailVerificationResDto> {
     return this.usersService.verifyEmailVerificationCode(
-      email,
-      verificationCode,
+      query.email,
+      query.verificationCode,
     );
   }
 
