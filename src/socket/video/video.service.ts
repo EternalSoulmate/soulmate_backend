@@ -41,6 +41,8 @@ import { CryptoService } from '../../common/security/crypto.service';
 import { ConfigService } from '@nestjs/config';
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import { getIntEnv } from '../../common/config/env.util';
+import { retryWithBackoff } from '../../common/utils/retry.util';
+import { SegmentIntervalPolicy } from './segment-interval.policy';
 
 // --- ↓↓↓ [추가] LLM 문자열 -> DB Enum(숫자) 변환 맵 ↓↓↓ ---
 const emotionStringToEnumMap: { [key: string]: EmotionType } = {
@@ -105,22 +107,11 @@ export class VideoService implements OnModuleInit, OnModuleDestroy {
 
   private readonly DISK_BUFFER_DIR = process.env.DISK_BUFFER_DIR || '/tmp/video-buffers';
 
-  // Adaptive segment size tracking
-  private sessionNetworkLatency = new Map<string, number[]>(); // Track recent latencies
-
   private sessionSegmentIntervals = new Map<string, NodeJS.Timeout>();
 
   // 같은 세션에 대해 세그먼트 업로드가 여러 트리거(interval, disconnect, force cleanup 등)에서
   // 동시에 실행되는 것을 막기 위한 in-flight 플래그
   private segmentUploadInFlight = new Set<string>();
-
-  private readonly MIN_SEGMENT_INTERVAL_MS = getIntEnv('MIN_SEGMENT_INTERVAL_MS', 1000); // 1 second
-
-  private readonly MAX_SEGMENT_INTERVAL_MS = getIntEnv('MAX_SEGMENT_INTERVAL_MS', 10000); // 10 seconds
-
-  private readonly DEFAULT_SEGMENT_INTERVAL_MS = getIntEnv('VIDEO_SEGMENT_UPLOAD_INTERVAL_MS', 5000);
-
-  private readonly LATENCY_SAMPLE_SIZE = 10; // Number of samples to consider
 
   constructor(
     private readonly videoS3Service: VideoS3Service,
@@ -130,6 +121,7 @@ export class VideoService implements OnModuleInit, OnModuleDestroy {
     private readonly configService: ConfigService,
     private readonly eventEmitter: EventEmitter2,
     private readonly cryptoService: CryptoService,
+    private readonly segmentIntervalPolicy: SegmentIntervalPolicy,
   ) {
     // 디스크 버퍼 디렉토리 초기화
     if (this.USE_DISK_BUFFER) {
@@ -246,7 +238,7 @@ export class VideoService implements OnModuleInit, OnModuleDestroy {
     this.segmentCounters.set(sessionId, 0);
     this.sessionRequestCounts.set(sessionId, 0);
     this.sessionMemoryUsage.set(sessionId, 0);
-    this.sessionNetworkLatency.set(sessionId, []);
+    this.segmentIntervalPolicy.initSession(sessionId);
 
     this.startAdaptiveVideoSegmentUpload(sessionId);
 
@@ -431,7 +423,7 @@ export class VideoService implements OnModuleInit, OnModuleDestroy {
       this.segmentCounters.delete(sessionId);
       this.sessionRequestCounts.delete(sessionId);
       this.sessionMemoryUsage.delete(sessionId);
-      this.sessionNetworkLatency.delete(sessionId);
+      this.segmentIntervalPolicy.clearSession(sessionId);
       this.clearSessionEmotions(sessionId);
       this.sessionDiaries.delete(sessionId);
       this.llmService.clearConversation(sessionId);
@@ -457,50 +449,25 @@ export class VideoService implements OnModuleInit, OnModuleDestroy {
   }
 
   private startAdaptiveVideoSegmentUpload(sessionId: string): void {
-    const initialInterval = this.DEFAULT_SEGMENT_INTERVAL_MS;
+    const initialInterval = this.segmentIntervalPolicy.defaultIntervalMs;
     const segmentInterval = this.startVideoSegmentUpload(sessionId, initialInterval);
     this.sessionSegmentIntervals.set(sessionId, segmentInterval);
   }
 
   private adjustSegmentInterval(sessionId: string, latency: number): void {
-    const latencies = this.sessionNetworkLatency.get(sessionId) || [];
-    latencies.push(latency);
-    
-    // Keep only recent samples
-    if (latencies.length > this.LATENCY_SAMPLE_SIZE) {
-      latencies.shift();
-    }
-    this.sessionNetworkLatency.set(sessionId, latencies);
-
-    // Calculate average latency
-    const avgLatency = latencies.reduce((sum, lat) => sum + lat, 0) / latencies.length;
-
-    // Adjust interval based on latency
-    let newInterval: number;
-    if (avgLatency < 500) {
-      // Good network: use minimum interval
-      newInterval = this.MIN_SEGMENT_INTERVAL_MS;
-    } else if (avgLatency < 2000) {
-      // Moderate network: use default interval
-      newInterval = this.DEFAULT_SEGMENT_INTERVAL_MS;
-    } else if (avgLatency < 5000) {
-      // Slow network: increase interval
-      newInterval = Math.min(this.DEFAULT_SEGMENT_INTERVAL_MS * 1.5, this.MAX_SEGMENT_INTERVAL_MS);
-    } else {
-      // Very slow network: use maximum interval
-      newInterval = this.MAX_SEGMENT_INTERVAL_MS;
-    }
+    const newInterval = this.segmentIntervalPolicy.recordLatencyAndComputeInterval(sessionId, latency);
+    const defaultIntervalMs = this.segmentIntervalPolicy.defaultIntervalMs;
 
     // Get current interval
     const currentInterval = this.sessionSegmentIntervals.get(sessionId);
-    
+
     // Only adjust if there's a significant change (>20%)
-    if (currentInterval && Math.abs(newInterval - this.DEFAULT_SEGMENT_INTERVAL_MS) / this.DEFAULT_SEGMENT_INTERVAL_MS > 0.2) {
-      this.logger.debug(`Adjusting segment interval for ${sessionId}: ${this.DEFAULT_SEGMENT_INTERVAL_MS}ms -> ${newInterval}ms (avg latency: ${avgLatency}ms)`);
-      
+    if (currentInterval && Math.abs(newInterval - defaultIntervalMs) / defaultIntervalMs > 0.2) {
+      this.logger.debug(`Adjusting segment interval for ${sessionId}: ${defaultIntervalMs}ms -> ${newInterval}ms`);
+
       // Clear existing interval
       clearInterval(currentInterval);
-      
+
       // Start new interval
       const newSegmentInterval = this.startVideoSegmentUpload(sessionId, newInterval);
       this.sessionSegmentIntervals.set(sessionId, newSegmentInterval);
@@ -848,7 +815,7 @@ export class VideoService implements OnModuleInit, OnModuleDestroy {
     }
   }
 
-  private async callSTTWithRetry(audioBuffer: Buffer, frameId: string, attempt: number = 1): Promise<string> {
+  private async callSTTWithRetry(audioBuffer: Buffer, frameId: string): Promise<string> {
     const audioConfig = {
       encoding:
         protos.google.cloud.speech.v1.RecognitionConfig.AudioEncoding
@@ -861,46 +828,47 @@ export class VideoService implements OnModuleInit, OnModuleDestroy {
     const audio = { content: audioBuffer.toString('base64') };
     const request = { audio: audio, config: audioConfig };
 
-    try {
-      const sttStartTime = Date.now();
-      this.logger.debug(`[LATENCY] (2) STT API 호출 시작... (ID: ${frameId}, Attempt: ${attempt})`);
+    return retryWithBackoff(
+      async (attempt) => {
+        try {
+          const sttStartTime = Date.now();
+          this.logger.debug(`[LATENCY] (2) STT API 호출 시작... (ID: ${frameId}, Attempt: ${attempt})`);
 
-      const [response] = await this.speechClient.recognize(request);
+          const [response] = await this.speechClient.recognize(request);
 
-      const sttEndTime = Date.now();
-      this.logger.debug(`[LATENCY] (2) STT API 처리 시간: ${sttEndTime - sttStartTime}ms (ID: ${frameId})`);
+          const sttEndTime = Date.now();
+          this.logger.debug(`[LATENCY] (2) STT API 처리 시간: ${sttEndTime - sttStartTime}ms (ID: ${frameId})`);
 
-      let transcription = '';
-      try {
-        transcription = (response.results ?? [])
-          .map((result) => result.alternatives?.[0]?.transcript || '')
-          .filter((t: string) => t.length > 0)
-          .join('\n');
-      } catch (parseError: unknown) {
-        const parseErrorMessage = parseError instanceof Error ? parseError.message : String(parseError);
-        this.logger.error(
-          `❌ STT 응답 파싱 오류 (${frameId}): ${parseErrorMessage}`,
-        );
-        throw parseError;
-      }
-
-      return transcription;
-    } catch (apiError: unknown) {
-      const apiErrorMessage = apiError instanceof Error ? apiError.message : String(apiError);
-      this.logger.error(
-        `❌ STT API 호출 오류 (${frameId}, Attempt: ${attempt}): ${apiErrorMessage}`,
-      );
-
-      if (attempt < this.MAX_RETRY_ATTEMPTS) {
+          try {
+            return (response.results ?? [])
+              .map((result) => result.alternatives?.[0]?.transcript || '')
+              .filter((t: string) => t.length > 0)
+              .join('\n');
+          } catch (parseError: unknown) {
+            const parseErrorMessage = parseError instanceof Error ? parseError.message : String(parseError);
+            this.logger.error(
+              `❌ STT 응답 파싱 오류 (${frameId}): ${parseErrorMessage}`,
+            );
+            throw parseError;
+          }
+        } catch (apiError: unknown) {
+          const apiErrorMessage = apiError instanceof Error ? apiError.message : String(apiError);
+          this.logger.error(
+            `❌ STT API 호출 오류 (${frameId}, Attempt: ${attempt}): ${apiErrorMessage}`,
+          );
+          throw apiError;
+        }
+      },
+      {
+        maxAttempts: this.MAX_RETRY_ATTEMPTS,
         // 지수 백오프 적용: 1초, 2초, 4초, 8초, 16초
-        const backoffDelay = this.RETRY_DELAY_MS * Math.pow(2, attempt - 1);
-        this.logger.warn(`Retrying STT call in ${backoffDelay}ms... (Attempt ${attempt + 1}/${this.MAX_RETRY_ATTEMPTS})`);
-        await new Promise(resolve => setTimeout(resolve, backoffDelay));
-        return this.callSTTWithRetry(audioBuffer, frameId, attempt + 1);
-      }
-
-      throw apiError;
-    }
+        delayMs: (attempt) => this.RETRY_DELAY_MS * Math.pow(2, attempt - 1),
+        onRetry: (attempt) => {
+          const backoffDelay = this.RETRY_DELAY_MS * Math.pow(2, attempt - 1);
+          this.logger.warn(`Retrying STT call in ${backoffDelay}ms... (Attempt ${attempt + 1}/${this.MAX_RETRY_ATTEMPTS})`);
+        },
+      },
+    );
   }
 
   // private async callLambdaForAnalysis(...) // 💡 사용되지 않으므로 생략
@@ -963,7 +931,7 @@ export class VideoService implements OnModuleInit, OnModuleDestroy {
     this.segmentCounters.delete(sessionId);
     this.sessionRequestCounts.delete(sessionId);
     this.sessionMemoryUsage.delete(sessionId);
-    this.sessionNetworkLatency.delete(sessionId);
+    this.segmentIntervalPolicy.clearSession(sessionId);
     this.clearSessionEmotions(sessionId);
     this.sessionDiaries.delete(sessionId);
     this.llmService.clearConversation(sessionId);
@@ -1405,70 +1373,73 @@ export class VideoService implements OnModuleInit, OnModuleDestroy {
     sessionId: string,
     videoUrl: string,
     startTimestamp: number,
-    attempt: number = 1,
   ): Promise<AIVideoResponse> {
-    try {
-      const headers = {
-        'Content-Type': 'application/json',
-      };
-      
-      const lambdaStartTime = Date.now();
-      this.logger.debug(`[LATENCY] (1) Lambda API 호출 시작... (Attempt: ${attempt})`);
-      
-      const response = await axios.post<LambdaResponseData>(apiUrl, requestBody, { 
-        headers,
-        timeout: 30000, // 30초 타임아웃
-      });
-      
-      const lambdaEndTime = Date.now();
-      this.logger.debug(`[LATENCY] (1) Lambda API 처리 시간: ${lambdaEndTime - lambdaStartTime}ms`);
-
-      let responsePayload: LambdaFullResponse; 
-      this.logger.debug(`[VideoService] Lambda Raw Response Data: ${JSON.stringify(response.data)}`);
-      
-      if (response.data && typeof response.data.body === 'string') {
+    return retryWithBackoff(
+      async (attempt) => {
         try {
-          responsePayload = JSON.parse(response.data.body) as LambdaFullResponse;
-        } catch (parseError) {
-          this.logger.error(`Lambda 응답 (body 문자열) 파싱 실패: ${parseError}`);
-          responsePayload = response.data as LambdaFullResponse;
-        }
-      } else if (response.data) {
-        responsePayload = response.data as LambdaFullResponse;
-      } else {
-        this.logger.error('API Gateway 응답 데이터가 유효하지 않습니다.');
-        throw new Error('API Gateway 응답 데이터가 유효하지 않습니다.');
-      }
-      
-      const summaryFromLambda =
-        responsePayload.summary && Array.isArray(responsePayload.summary)
-          ? responsePayload.summary
-          : [];
+          const headers = {
+            'Content-Type': 'application/json',
+          };
 
-      const emotionsForNest: EmotionScore[] = summaryFromLambda.map(
-        (emotion) => ({
-          type: emotion.type as LambdaEmotionType, 
-          score: emotion.avg_score, 
-        }),
-      );
-      const timestamp = new Date().toISOString(); 
-      return {
-        frameId: `${sessionId}-${startTimestamp}`,
-        sessionId,
-        frameUrl: videoUrl,
-        emotions: emotionsForNest, 
-        timestamp,
-      };
-    } catch (error: unknown) {
-      this.logger.error(`Lambda API 호출 실패 (Attempt: ${attempt}): ${error}`);
-      
-      if (attempt < this.MAX_RETRY_ATTEMPTS) {
-        this.logger.warn(`Retrying Lambda call in ${this.RETRY_DELAY_MS * attempt}ms...`);
-        await new Promise(resolve => setTimeout(resolve, this.RETRY_DELAY_MS * attempt));
-        return this.callLambdaWithRetry(apiUrl, requestBody, sessionId, videoUrl, startTimestamp, attempt + 1);
-      }
-      
-      throw error;
-    }
+          const lambdaStartTime = Date.now();
+          this.logger.debug(`[LATENCY] (1) Lambda API 호출 시작... (Attempt: ${attempt})`);
+
+          const response = await axios.post<LambdaResponseData>(apiUrl, requestBody, {
+            headers,
+            timeout: 30000, // 30초 타임아웃
+          });
+
+          const lambdaEndTime = Date.now();
+          this.logger.debug(`[LATENCY] (1) Lambda API 처리 시간: ${lambdaEndTime - lambdaStartTime}ms`);
+
+          let responsePayload: LambdaFullResponse;
+          this.logger.debug(`[VideoService] Lambda Raw Response Data: ${JSON.stringify(response.data)}`);
+
+          if (response.data && typeof response.data.body === 'string') {
+            try {
+              responsePayload = JSON.parse(response.data.body) as LambdaFullResponse;
+            } catch (parseError) {
+              this.logger.error(`Lambda 응답 (body 문자열) 파싱 실패: ${parseError}`);
+              responsePayload = response.data as LambdaFullResponse;
+            }
+          } else if (response.data) {
+            responsePayload = response.data as LambdaFullResponse;
+          } else {
+            this.logger.error('API Gateway 응답 데이터가 유효하지 않습니다.');
+            throw new Error('API Gateway 응답 데이터가 유효하지 않습니다.');
+          }
+
+          const summaryFromLambda =
+            responsePayload.summary && Array.isArray(responsePayload.summary)
+              ? responsePayload.summary
+              : [];
+
+          const emotionsForNest: EmotionScore[] = summaryFromLambda.map(
+            (emotion) => ({
+              type: emotion.type as LambdaEmotionType,
+              score: emotion.avg_score,
+            }),
+          );
+          const timestamp = new Date().toISOString();
+          return {
+            frameId: `${sessionId}-${startTimestamp}`,
+            sessionId,
+            frameUrl: videoUrl,
+            emotions: emotionsForNest,
+            timestamp,
+          };
+        } catch (error: unknown) {
+          this.logger.error(`Lambda API 호출 실패 (Attempt: ${attempt}): ${error}`);
+          throw error;
+        }
+      },
+      {
+        maxAttempts: this.MAX_RETRY_ATTEMPTS,
+        delayMs: (attempt) => this.RETRY_DELAY_MS * attempt,
+        onRetry: (attempt) => {
+          this.logger.warn(`Retrying Lambda call in ${this.RETRY_DELAY_MS * attempt}ms...`);
+        },
+      },
+    );
   }
 }

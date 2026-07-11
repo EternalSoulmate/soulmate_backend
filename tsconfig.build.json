@@ -6,7 +6,13 @@
     // dist/main.js가 아니라 dist/src/main.js에 생긴다. Dockerfile의 CMD와
     // package.json의 start:prod, main.ts의 useStaticAssets 경로 계산이 전부
     // dist/main.js 기준이라 실제 프로덕션 이미지가 부팅 자체를 못 하는 버그가 있었다.
-    "rootDir": "./src"
+    "rootDir": "./src",
+    // incremental 캐시(.tsbuildinfo)가 기본적으로 프로젝트 루트에 생기는데, nest-cli.json의
+    // deleteOutDir:true는 dist만 지우고 이 캐시는 그대로 둔다. 그러면 dist가 통째로
+    // 삭제된 뒤에도 tsc가 "소스가 안 바뀌었으니 이미 최신"이라 착각해 아무 파일도
+    // emit하지 않고 조용히 성공 종료하는 버그가 있었다(dist가 텅 빈 채로 빌드 "성공").
+    // 캐시를 dist 안에 두면 deleteOutDir가 캐시까지 항상 같이 지워서 둘이 어긋나지 않는다.
+    "tsBuildInfoFile": "./dist/.tsbuildinfo"
   },
   "exclude": ["node_modules", "test", "dist", "**/*spec.ts", "clear-queue.ts"]
 }

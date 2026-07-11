@@ -14,7 +14,19 @@
       "Bash(DB_HOST=127.0.0.1 DB_PORT=15433 DB_USERNAME=test DB_PASSWORD=test DB_NAME=soulmate_verify REDIS_HOST=127.0.0.1 REDIS_PORT=16380 REDIS_PASSWORD='' JWT_SECRET=verify-jwt-secret-32-characters!! JWT_REFRESH_SECRET=verify-refresh-secret-32-characters!! HMAC_SECRET_KEY=verify-hmac-secret-key-32-characters ENCRYPTION_KEY=verify-encryption-key-32-characters AWS_ACCESS_KEY_ID=dummy AWS_SECRET_ACCESS_KEY=dummy AWS_S3_BUCKET_NAME=dummy S3_BUCKET_NAME=dummy AWS_REGION=ap-northeast-2 EMAIL_USER=dummy@example.com EMAIL_PASSWORD=dummy GOOGLE_CLOUD_PROJECT_ID=dummy-project GOOGLE_CLOUD_KEYFILE_PATH=/tmp/nonexistent-keyfile.json AI_API_GATEWAY_URL=https://example.com/lambda NODE_ENV=development PORT=3999 node dist/main.js)",
       "Bash(DB_HOST=127.0.0.1 DB_PORT=15433 DB_USERNAME=test DB_PASSWORD=test DB_NAME=soulmate_verify REDIS_HOST=127.0.0.1 REDIS_PORT=16380 REDIS_PASSWORD='' JWT_SECRET=verify-jwt-secret-32-characters!! JWT_REFRESH_SECRET=verify-refresh-secret-32-characters!! HMAC_SECRET_KEY=verify-hmac-secret-key-32-characters ENCRYPTION_KEY=verify-encryption-key-32-characters AWS_ACCESS_KEY_ID=dummy AWS_SECRET_ACCESS_KEY=dummy AWS_S3_BUCKET_NAME=dummy S3_BUCKET_NAME=dummy AWS_REGION=ap-northeast-2 EMAIL_USER=dummy@example.com EMAIL_PASSWORD=dummy GOOGLE_CLOUD_PROJECT_ID=dummy-project GOOGLE_CLOUD_KEYFILE_PATH=/tmp/nonexistent-keyfile.json AI_API_GATEWAY_URL=https://example.com/lambda GEMINI_API_KEY=dummy-gemini-key NODE_ENV=development PORT=3999 node dist/main.js)",
       "Bash(docker stop *)",
-      "Bash(awk -F: '{sum+=$2} END {print sum}')"
+      "Bash(awk -F: '{sum+=$2} END {print sum}')",
+      "Bash(DB_HOST=127.0.0.1 DB_PORT=15434 DB_USERNAME=test DB_PASSWORD=test DB_NAME=soulmate_verify2 REDIS_HOST=127.0.0.1 REDIS_PORT=16381 REDIS_PASSWORD='' JWT_SECRET=verify-jwt-secret-32-characters!! JWT_REFRESH_SECRET=verify-refresh-secret-32-characters!! HMAC_SECRET_KEY=verify-hmac-secret-key-32-characters ENCRYPTION_KEY=verify-encryption-key-32-characters AWS_ACCESS_KEY_ID=dummy AWS_SECRET_ACCESS_KEY=dummy AWS_S3_BUCKET_NAME=dummy S3_BUCKET_NAME=dummy AWS_REGION=ap-northeast-2 EMAIL_USER=dummy@example.com EMAIL_PASSWORD=dummy GOOGLE_CLOUD_PROJECT_ID=dummy-project GOOGLE_CLOUD_KEYFILE_PATH=/tmp/nonexistent-keyfile.json AI_API_GATEWAY_URL=https://example.com/lambda GEMINI_API_KEY=dummy-gemini-key NODE_ENV=development PORT=3998 node dist/main.js)",
+      "Bash(curl -s -o /dev/null -w \"HTTP %{http_code}\\\\n\" http://127.0.0.1:3998/)",
+      "Bash(kill -9 64596)",
+      "Bash(cd /Users/ljm8350/github/soulmate/soulmate_backend *)",
+      "Bash(DB_HOST=127.0.0.1 DB_PORT=15434 DB_USERNAME=test DB_PASSWORD=test DB_NAME=soulmate_verify2 REDIS_HOST=127.0.0.1 REDIS_PORT=16381 REDIS_PASSWORD='' JWT_SECRET=verify-jwt-secret-32-characters!! JWT_REFRESH_SECRET=verify-refresh-secret-32-characters!! HMAC_SECRET_KEY=verify-hmac-secret-key-32-characters ENCRYPTION_KEY=verify-encryption-key-32-characters AWS_ACCESS_KEY_ID=dummy AWS_SECRET_ACCESS_KEY=dummy AWS_S3_BUCKET_NAME=dummy S3_BUCKET_NAME=dummy AWS_REGION=ap-northeast-2 EMAIL_USER=dummy@example.com EMAIL_PASSWORD=dummy GOOGLE_CLOUD_PROJECT_ID=dummy-project GOOGLE_CLOUD_KEYFILE_PATH=/tmp/nonexistent-keyfile.json AI_API_GATEWAY_URL=https://example.com/lambda GEMINI_API_KEY=dummy-gemini-key NODE_ENV=development PORT=3997 node dist/main.js)",
+      "Bash(curl -s -o /dev/null -w \"HTTP %{http_code}\\\\n\" http://127.0.0.1:3997/)",
+      "Bash(kill 40831 76610)",
+      "Bash(git fetch *)",
+      "Bash(git rev-list *)"
+    ],
+    "additionalDirectories": [
+      "/Users/ljm8350/github/soulmate/soulmate_backend"
     ]
   }
 }

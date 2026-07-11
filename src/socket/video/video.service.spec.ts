@@ -11,6 +11,7 @@ import { LLMService } from '../llm/llm.service';
 import { DiariesService } from '../../diaries/diaries.service';
 import { CryptoService } from '../../common/security/crypto.service';
 import { EmotionType } from '../../common/databases/postgre/entity/diary.entity';
+import { SegmentIntervalPolicy } from './segment-interval.policy';
 
 jest.mock('axios');
 const mockedAxios = axios as jest.Mocked<typeof axios>;
@@ -57,6 +58,7 @@ describe('VideoService (core logic)', () => {
         { provide: ConfigService, useValue: mockConfigService },
         { provide: EventEmitter2, useValue: { emit: jest.fn() } },
         { provide: CryptoService, useValue: mockCryptoService },
+        SegmentIntervalPolicy,
       ],
     }).compile();
 
@@ -72,6 +74,7 @@ describe('VideoService (core logic)', () => {
       mockConfigService as never,
       { emit: jest.fn() } as never,
       mockCryptoService as never,
+      new SegmentIntervalPolicy(),
     );
   }
 
@@ -1147,8 +1150,11 @@ describe('VideoService (core logic)', () => {
   });
 
   describe('adjustSegmentInterval', () => {
+    // 지연시간 이력 기록 + 인터벌 결정 자체의 세부 분기(샘플 개수 제한 등)는
+    // SegmentIntervalPolicy로 옮겨졌고 segment-interval.policy.spec.ts에서 직접
+    // 검증한다 — 여기서는 VideoService가 그 결과를 받아 실제 타이머를 교체하는지만 본다.
     beforeEach(() => {
-      (service as any).sessionNetworkLatency.set('s1', []);
+      (service as any).segmentIntervalPolicy.initSession('s1');
       (service as any).sessionSegmentIntervals.set('s1', setInterval(() => {}, 1000));
     });
 
@@ -1164,7 +1170,7 @@ describe('VideoService (core logic)', () => {
       (service as any).adjustSegmentInterval('s1', 1000);
 
       if (startSpy.mock.calls.length > 0) {
-        expect(startSpy).toHaveBeenCalledWith('s1', (service as any).DEFAULT_SEGMENT_INTERVAL_MS);
+        expect(startSpy).toHaveBeenCalledWith('s1', (service as any).segmentIntervalPolicy.defaultIntervalMs);
       }
     });
 
@@ -1172,22 +1178,15 @@ describe('VideoService (core logic)', () => {
       const startSpy = jest.spyOn(service as any, 'startVideoSegmentUpload');
       (service as any).adjustSegmentInterval('s1', 3000);
 
-      expect(startSpy).toHaveBeenCalledWith('s1', Math.min((service as any).DEFAULT_SEGMENT_INTERVAL_MS * 1.5, (service as any).MAX_SEGMENT_INTERVAL_MS));
+      const policy = (service as any).segmentIntervalPolicy;
+      expect(startSpy).toHaveBeenCalledWith('s1', Math.min(policy.defaultIntervalMs * 1.5, policy.maxIntervalMs));
     });
 
     it('uses the maximum interval for a very slow network', () => {
       const startSpy = jest.spyOn(service as any, 'startVideoSegmentUpload');
       (service as any).adjustSegmentInterval('s1', 6000);
 
-      expect(startSpy).toHaveBeenCalledWith('s1', (service as any).MAX_SEGMENT_INTERVAL_MS);
-    });
-
-    it('keeps only the most recent LATENCY_SAMPLE_SIZE samples', () => {
-      for (let i = 0; i < (service as any).LATENCY_SAMPLE_SIZE + 5; i++) {
-        (service as any).adjustSegmentInterval('s1', 100);
-      }
-
-      expect((service as any).sessionNetworkLatency.get('s1')).toHaveLength((service as any).LATENCY_SAMPLE_SIZE);
+      expect(startSpy).toHaveBeenCalledWith('s1', (service as any).segmentIntervalPolicy.maxIntervalMs);
     });
 
     it('does not restart the interval when there is no existing interval registered', () => {
@@ -1205,7 +1204,7 @@ describe('VideoService (core logic)', () => {
       const createSpy = jest.spyOn(service as any, 'createAndUploadVideoSegment').mockResolvedValue(undefined);
 
       (service as any).startAdaptiveVideoSegmentUpload('s1');
-      jest.advanceTimersByTime((service as any).DEFAULT_SEGMENT_INTERVAL_MS);
+      jest.advanceTimersByTime((service as any).segmentIntervalPolicy.defaultIntervalMs);
 
       expect(createSpy).toHaveBeenCalledWith('s1');
       expect((service as any).sessionSegmentIntervals.has('s1')).toBe(true);
@@ -1579,7 +1578,7 @@ describe('VideoService (core logic)', () => {
     it('trims flushed frames from the buffer, releases their memory, and adjusts the segment interval', async () => {
       const sessionId = 'active-session';
       (service as any).activeStreams.set(sessionId, { sessionId });
-      (service as any).sessionNetworkLatency.set(sessionId, []);
+      (service as any).segmentIntervalPolicy.initSession(sessionId);
       (service as any).frameBuffer.set(sessionId, [
         { timestamp: 1, frameBuffer: Buffer.from('a'), metadata: { sequenceNumber: 0 } },
         { timestamp: 2, frameBuffer: Buffer.from('b'), metadata: { sequenceNumber: 1 } },
