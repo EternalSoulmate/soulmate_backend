@@ -33,8 +33,10 @@ export class UsersRepository {
   }
 
   async findUserByEmail(email: string): Promise<User | null> {
+    // User.email은 저장 시점에 항상 소문자로 정규화되므로, 조회 입력값도
+    // 동일하게 소문자화해야 대소문자가 다른 입력(Test@a.com 등)이 매칭된다.
     const user = await this.userRepository.findOne({
-      where: { email },
+      where: { email: email.trim().toLowerCase() },
       relations: { localAccount: true, socialAccount: true },
     });
     return user;
@@ -82,7 +84,9 @@ export class UsersRepository {
     email: string,
     isVerified: boolean,
   ): Promise<void> {
-    await this.userRepository.update({ email }, { isVerified });
+    // .update()는 엔티티의 @BeforeUpdate 훅을 거치지 않는 raw 쿼리라 여기서도
+    // 직접 정규화해야 한다 — 훅에만 기대면 이 경로가 조용히 빠진다.
+    await this.userRepository.update({ email: email.trim().toLowerCase() }, { isVerified });
   }
 
   async updateUser(id: string, updateData: Partial<User>, queryRunner?: QueryRunner): Promise<User> {
@@ -146,7 +150,7 @@ export class UsersRepository {
 
   async findUserByEmailWithDeleted(email: string): Promise<User | null> {
     return this.userRepository.findOne({
-      where: { email },
+      where: { email: email.trim().toLowerCase() },
       withDeleted: true,
       relations: { localAccount: true, socialAccount: true },
     });

@@ -1666,7 +1666,7 @@ const s3Uri = videoUrl.replace(/^https:\/\/([^.]+)\.s3\.[^.]+\.amazonaws\.com\/(
 
 ## 25. 실제로 실행/배포해봐야만 확인 가능한 부분 (갱신됨 — 상당수는 이후 세션에서 실제로 검증 완료)
 
-이 섹션은 원래 "정적 리뷰로는 확답 못 하고 실행해봐야 아는 것들" 목록이었다. 이후 세션에서 실제로 로컬 Docker Postgres/Redis에 앱을 부팅시키고, 프로덕션 이미지를 빌드해서 띄우고, 마이그레이션을 실제로 실행해보는 과정을 거치면서 아래 항목 중 다수가 **실행을 통해 검증되었고, 그 과정에서 진짜 배포 불가 수준의 버그를 여러 개 발견해 고쳤다**(자세한 내용은 [섹션 31](#31-다섯-번째-하드닝-세션-실제-실행으로만-잡히는-버그와-병렬-에이전트-전수-재검토) 참고). 지금 이 시점에도 여전히 실행 환경이 있어야만 확인 가능한 항목은 [섹션 32](#32-최종-정리-진짜로-남은-일)로 옮겨서 정리했다.
+이 섹션은 원래 "정적 리뷰로는 확답 못 하고 실행해봐야 아는 것들" 목록이었다. 이후 세션에서 실제로 로컬 Docker Postgres/Redis에 앱을 부팅시키고, 프로덕션 이미지를 빌드해서 띄우고, 마이그레이션을 실제로 실행해보는 과정을 거치면서 아래 항목 중 다수가 **실행을 통해 검증되었고, 그 과정에서 진짜 배포 불가 수준의 버그를 여러 개 발견해 고쳤다**(자세한 내용은 [섹션 31](#31-다섯-번째-하드닝-세션-실제-실행으로만-잡히는-버그와-병렬-에이전트-전수-재검토) 참고). 지금 이 시점에도 여전히 실행 환경이 있어야만 확인 가능한 항목은 [섹션 33](#33-최종-정리-진짜로-남은-일)로 옮겨서 정리했다.
 
 **이번에 실제로 실행해서 검증하고 고친 것들** (더 이상 "미확인"이 아님):
 - `npm run start:dev`로 실제 부팅 자체를 안 해봤다는 문제 → 실제로 부팅시켜 DI 그래프 실패 2건(`VideoGateway`의 `IJwtService`, `AuthRedisService`의 생성자 시점 Redis 접근)과 dotenv 타이밍 버그 1건을 발견/수정하고, `/health` 200까지 확인했다.
@@ -1675,7 +1675,7 @@ const s3Uri = videoUrl.replace(/^https:\/\/([^.]+)\.s3\.[^.]+\.amazonaws\.com\/(
 - 프로덕션 Docker 이미지가 `dist/main.js`가 아니라 `dist/src/main.js`에 빌드되어 **프로덕션 컨테이너가 무조건 즉시 크래시**하던 버그 → `tsconfig.build.json`에 `rootDir`를 명시해 근본 원인을 고치고, 실제로 이미지를 빌드해서 띄워 헬스체크와 정적 파일 서빙까지 확인했다.
 - npm 프로덕션 의존성의 critical 취약점 3개(fast-xml-parser, protobufjs, sha.js 관련) → `npm audit fix`(breaking change 없는 범위)로 0개까지 줄이고, 재설치+전체 테스트+빌드로 회귀 확인.
 
-**아직 실행 환경이 있어야만 확인 가능한 것** → [섹션 32](#32-최종-정리-진짜로-남은-일)에 최종 정리.
+**아직 실행 환경이 있어야만 확인 가능한 것** → [섹션 33](#33-최종-정리-진짜로-남은-일)에 최종 정리.
 
 ---
 
@@ -1915,19 +1915,79 @@ constructor(private readonly redisConnection?: RedisConnection) { ... }
 
 ---
 
-## 32. 최종 정리 — 진짜로 남은 일
+## 32. 여섯 번째 하드닝 세션 — 미뤄뒀던 구조적 개선 항목 실제 해결
 
-여러 라운드의 코드 리뷰(병렬 에이전트 2회 이상), 실제 로컬 부팅/마이그레이션/이미지 빌드 검증, 447개 유닛 테스트(커버리지 80%대), `tsc`/`eslint`/`npm audit` 통과까지 거친 뒤에도, 정직하게 남겨야 하는 항목들을 아래에 정리한다. **A는 코드로 고칠 수 있지만 제품/아키텍처 판단이 필요해 의도적으로 미룬 것들이고, B는 이 개발 환경 안에서는 원천적으로 검증이 불가능한 것들이다.**
+31장에서 "판단이 필요해서 미뤘다"고 기록했던 항목들을 이 세션에서 실제로 해결했다(감정 카탈로그 role 기반 접근 제어는 제외 — User 엔티티에 role 개념 자체를 새로 설계해야 하는 더 큰 범위라 별도로 남김). 전부 회귀 테스트로 고정하고, 스키마가 바뀌는 항목은 실제 Postgres에 마이그레이션을 실행해 검증했다.
+
+### 32.1 `npm audit` — 강제 업그레이드 대신 선택적 오버라이드
+
+`npm audit fix --force`를 그대로 실행하면 `bull`을 4.16.5에서 1.1.3으로(3개 메이저 버전 하위 호환 없이 다운그레이드) 설치하려 했다 — Bull이 내부적으로 `uuid.v4()` 하나만 쓰는데, npm 리졸버가 취약한 uuid 의존성을 벗어나는 가장 쉬운 경로로 무작정 오래된 bull 버전을 골라버린 것이다. 그대로 뒀으면 영상 처리 큐 전체가 깨졌을 것이다.
+
+그래서 무엇이 실제로 프로덕션에 도달하는지부터 확인했다(`npm ls --omit=dev`): `picomatch`/`tmp`/`webpack`은 전부 `@nestjs/cli`(devDependency)에만 걸려있어 프로덕션 이미지에는 아예 포함되지 않는다는 걸 확인하고 우선순위에서 제외했다. 실제로 프로덕션에 남는 취약점만 하나씩 조사해서:
+- `uuid`(bull이 사용, `.v4()` API만 씀 — 버전 간 안정적)와 `qs`(body-parser가 사용)는 `package.json`의 `overrides` 필드로 안전한 버전을 강제 지정.
+- `multer`/`file-type`도 같은 방식으로 오버라이드(단, `file-type@22`는 Node 22+를 요구해서 우리 Node 20 환경과 안 맞아 Node 20 호환 버전인 `21.3.4`로 조정 — 버전을 무조건 최신으로 올리는 게 아니라 실행 환경 제약도 같이 확인해야 한다는 걸 보여주는 사례).
+- `nodemailer`는 직접 의존성이라 `package.json`에서 바로 6.x → 9.x로 업그레이드.
+- `@nestjs/core`/`@nestjs/swagger`가 끌어오는 `lodash`/`js-yaml` 취약점은 NestJS v10→v11 메이저 업그레이드가 있어야만 고쳐진다 — `package.json`이 `^10.0.0`으로 못박혀 있고 프레임워크 전체에 영향을 주는 변경이라 별도 계획 없이 지금 밀어붙이지 않기로 했다(아래 33.A에 남김).
+
+결과: 프로덕션 취약점 19개(critical 3, high/moderate 16) → 10개(전부 NestJS v11 필요분). critical은 0개. `npm ci` 재설치 + 전체 테스트 + 프로덕션 빌드 + 실제 컨테이너 부팅까지 다시 확인했다.
+
+### 32.2 Refresh token 회전 레이스 컨디션 — Lua 스크립트로 원자화
+
+`AuthRedisService.getUserIdByRefreshToken`(GET)과 `removeRefreshToken`(DEL)이 별개의 두 Redis 왕복이라, 같은 refresh token으로 거의 동시에 두 번 `/auth/refresh`를 호출하면 둘 다 GET에서 "아직 유효함"을 보고 통과해 각각 새 토큰 쌍을 발급받을 수 있었다 — 토큰 회전이 도난 탐지 수단으로 기능하지 못하는 상태였다. `GETDEL`(Redis 6.2+ 전용 커맨드) 대신 어느 Redis 버전에서도 동작하는 `EVAL` 기반 Lua 스크립트로 "조회 후 있으면 즉시 삭제"를 원자적으로 묶었다:
+
+```lua
+local value = redis.call('GET', KEYS[1])
+if value then redis.call('DEL', KEYS[1]) end
+return value
+```
+
+두 요청 중 실제로 값을 가져가는(=원자적으로 먼저 실행되는) 쪽만 `userId`를 받고, 나머지는 `null`을 받아 거부된다.
+
+### 32.3 이메일 대소문자 정규화 — 엔티티 훅 + 모든 조회 경로
+
+`User.email`에 `@BeforeInsert()`/`@BeforeUpdate()` 훅을 추가해 저장 시점에 항상 `trim().toLowerCase()`로 정규화했다. 그런데 이것만으로는 부족했다 — TypeORM의 `@BeforeUpdate()`는 `repository.save()`(엔티티 인스턴스 저장)에서만 발동하고, `repository.update(criteria, partial)`(raw 쿼리) 경로는 훅을 거치지 않는다. `updateUserIsVerified`가 정확히 이 raw-쿼리 경로였어서 별도로 정규화가 필요했다. 조회 쪽(`findUserByEmail`, `findUserbyEmail`, `findUserByEmailWithDeleted`)과 Redis 키로 이메일을 직접 쓰는 서비스 메서드들(인증 코드 발급/검증, 비밀번호 재설정, 계정 복구, 로그인 rate-limit 키)까지 전부 입력값을 소문자화하도록 맞췄다 — 한 곳만 고치면 나머지 경로에서 대소문자 불일치로 "가입할 때랑 다른 케이스로 로그인하면 실패"하거나 "인증 코드 rate limit이 케이스만 바꾸면 우회됨" 같은 새로운 버그가 생기기 때문에, 이메일이 들어오는 진입점을 전부 찾아서 일관되게 처리해야 했다.
+
+### 32.4 `localAuth`/`socialAuth`/`emotion` 감사 컬럼 추가 — 마이그레이션 재검증까지
+
+세 엔티티가 TypeORM 기본 `BaseEntity`(빈 ActiveRecord용 클래스)를 상속하고 있던 걸 프로젝트 공통 `BaseEntity`(`createdAt`/`updatedAt`/`deletedAt`/`deleteReason`)로 교체했다. 스키마가 바뀌는 변경이라 31장에서 썼던 것과 동일한 절차를 다시 밟았다: 빈 Postgres에 `synchronize:true`로 부팅시켜 새 DDL 캡처 → 기존 `InitialSchema` 마이그레이션 파일에 반영(별도 마이그레이션을 추가하는 대신 아직 실 운영 DB가 없다는 전제하에 베이스라인 자체를 갱신) → 빈 DB에 마이그레이션 재실행 → 그 위에 다시 `synchronize:true`로 부팅해 스키마 diff가 0인지 확인. 세 번째 스키마 변경인데도 매번 이 사이클을 새로 도는 게 번거로워 보일 수 있지만, "마이그레이션 파일과 엔티티 정의가 실제로 일치하는지"를 코드 리뷰만으로는 확신할 수 없어서(31장에서 이미 한 번 불일치를 놓칠 뻔한 경험이 있다) 매번 실제로 검증하는 쪽을 택했다.
+
+### 32.5 Lambda SSRF 방어 강화 — DNS 리바인딩 대응 (IP 고정)
+
+`_assert_safe_url()`이 호스트명을 resolve해서 사설/내부 IP를 차단한 뒤, 실제 다운로드는 `requests.get(url, ...)`으로 같은 호스트명을 다시 요청했다 — 그 사이에 DNS 응답이 바뀌면(공격자가 짧은 TTL로 자기 도메인의 DNS를 조작) 검증 시점과 실제 연결 시점의 IP가 달라지는 TOCTOU였다. `urllib3.util.connection.create_connection`을 요청 범위 안에서만 임시로 치환하는 컨텍스트 매니저(`_pin_dns`)를 추가해서, 검증에 쓴 IP로 실제 TCP 연결도 고정되도록 했다. TLS SNI/`Host` 헤더/인증서 검증은 `create_connection`보다 상위 계층(호스트명 기준)에서 이뤄지므로 이 패치는 그 부분에 영향을 주지 않는다 — 순수하게 "어느 IP로 TCP 연결을 맺을지"만 가로챈다. (참고: 모듈 레벨 함수를 일시 치환하는 방식이라 완전히 스레드 세이프하진 않지만, 이 Lambda 핸들러는 요청당 단일 스레드로 실행되는 전제라 실사용에는 영향이 없다 — 실제 네트워크 공격 시나리오를 재현할 수 없는 로컬 환경이라 문법 검증 이상의 실행 검증은 못 했다는 점은 정직하게 남긴다.)
+
+### 32.6 LLM rate limiter 레이스 컨디션 — Promise 기반 뮤텍스로 직렬화
+
+`LLMService`의 세 호출 경로(`_callGeminiStream`/`callGemini`/`callGeminiWithHistory`)가 전부 "마지막 호출 시각 읽기 → 필요하면 대기 → 갱신"을 독립적으로 수행하고 있어서, 서로 다른 세션이 동시에 호출하면 둘 다 같은(오래된) `lastApiCallTime`을 보고 같은 대기시간을 계산한 뒤 대기가 끝나면 거의 동시에 API를 호출할 수 있었다 — `MIN_API_CALL_INTERVAL` 스로틀링이 사실상 무력화되는 구조. 세 곳에 중복돼 있던 로직을 `throttleApiCall()` 하나로 합치고, Promise 체인 기반의 간단한 비동기 뮤텍스로 감쌌다:
+
+```ts
+private rateLimitQueue: Promise<void> = Promise.resolve();
+
+private async throttleApiCall(): Promise<void> {
+  const previous = this.rateLimitQueue;
+  let release!: () => void;
+  this.rateLimitQueue = new Promise<void>((resolve) => { release = resolve; });
+  await previous;              // 앞선 호출이 끝날 때까지 대기
+  try { /* 대기/갱신 로직 */ }
+  finally { release(); }       // 다음 대기자에게 순서를 넘김
+}
+```
+
+각 호출은 "현재 락"을 캡처하고 즉시 "다음 락"으로 교체한 뒤, 캡처해둔 이전 락이 끝나길 기다린다 — JS가 단일 스레드라 이 캡처+교체 구간에는 `await`가 없어 두 동시 호출이 서로 끼어들 수 없다. 결과적으로 두 번째 호출은 첫 번째가 `lastApiCallTime`을 갱신하고 락을 놓은 뒤에야 자기 차례의 대기를 시작하게 되어, 레이스가 사라진다. 유닛 테스트로는 "동시에 두 번 호출했을 때 두 완료 시각 사이에 최소 `MIN_API_CALL_INTERVAL`만큼의 간격이 있는가"를 가짜 타이머로 직접 검증했다(레이스가 남아있었다면 이 테스트는 실패했을 것이다).
+
+### 32.7 전부 다시 검증
+
+`tsc --noEmit`, `eslint`, 전체 유닛 테스트(455개), `npm run build`, 그리고 실제 Postgres/Redis에 붙여 마이그레이션 실행 → 프로덕션 이미지 빌드 → 컨테이너 부팅 → `/health` 200 확인까지 전부 다시 돌렸다.
+
+---
+
+## 33. 최종 정리 — 진짜로 남은 일
+
+여러 라운드의 코드 리뷰(병렬 에이전트 2회 이상), 실제 로컬 부팅/마이그레이션/이미지 빌드 검증을 여러 차례, 455개 유닛 테스트(커버리지 80%대), `tsc`/`eslint`/`npm audit` 통과까지 거친 뒤에도, 정직하게 남겨야 하는 항목들을 아래에 정리한다. **A는 코드로 고칠 수 있지만 제품/아키텍처 판단이 필요해 의도적으로 미룬 것들이고, B는 이 개발 환경 안에서는 원천적으로 검증이 불가능한 것들이다.**
 
 ### A. 구조적으로 미뤄둔 개선 항목 (판단이 필요해서 지금 안 고친 것)
 
-- **Refresh token 회전의 레이스 컨디션**: `AuthRedisService`가 토큰 유효성을 `GET`으로 확인하고 별개의 `DEL`로 폐기하는 두 단계 구조라, 같은 refresh token으로 거의 동시에 두 번 `/auth/refresh`를 호출하면 둘 다 유효성 검사를 통과해 각각 새 토큰 쌍을 발급할 수 있다(회전 기반 도난 탐지가 무력화됨). Redis Lua 스크립트나 `WATCH`/트랜잭션으로 원자화해야 하는데, 실제 공격 난이도(정확한 타이밍의 동시 요청 필요)와 실사용 빈도를 감안하면 지금 범위에서는 우선순위를 낮게 뒀다.
 - **감정 카탈로그(`/emotion`)에 role 기반 접근 제어 없음**: 로그인만 하면 누구나 전역 감정 아이콘 카탈로그를 생성/수정/삭제할 수 있다. 이 앱 전체에 admin/user 구분 자체가 없어서, 제대로 고치려면 `User` 엔티티에 role 컬럼을 추가하고 가드를 새로 설계해야 하는 범위 확장이 필요해 미뤘다(30.7에서도 이미 언급됐던 항목).
-- **이메일 대소문자 구분으로 인한 중복 가입 가능성**: `Test@Example.com`과 `test@example.com`이 서로 다른 계정으로 등록될 수 있다. 정규화(lowercase 저장)로 고칠 수 있지만, 기존 방식으로 이미 가입한 계정이 있다면 마이그레이션 시 충돌 처리가 필요해 별도 작업으로 남겼다.
-- **`localAuth`/`socialAuth`/`emotion` 세 테이블에 감사 컬럼(`createdAt`/`updatedAt`/소프트 삭제) 없음**: 세 엔티티가 프로젝트 공통 `BaseEntity`가 아니라 TypeORM 기본 `BaseEntity`를 상속하고 있어서, 비밀번호가 언제 바뀌었는지·소셜 연동이 언제 생겼는지 이력이 전혀 안 남는다. 엔티티 변경 + 마이그레이션이 필요한 스키마 작업이라 이번 범위에서는 보류.
-- **Lambda SSRF 방어가 DNS 리바인딩에는 완전하지 않음**: `_assert_safe_url()`이 호스트명을 한 번 resolve해서 사설 IP를 차단하지만, 그 직후 `requests.get()`이 별도로 다시 resolve하기 때문에 그 사이에 DNS 응답이 바뀌면(공격자가 자기 도메인의 DNS를 조작) 검증을 우회할 수 있다. 완전히 막으려면 resolve한 IP를 실제 요청에 그대로 고정(pinning)해야 하는데, `requests` 라이브러리에서 이걸 안전하게 하려면 커스텀 어댑터가 필요해 더 큰 작업이라 미뤘다 — 현재도 스킴 제한/사설 IP 차단/리다이렉트 금지는 되어 있어 무방비 상태는 아니다.
-- **`npm audit` 잔여 취약점**: critical 3개는 breaking change 없이 고쳤지만, 남은 moderate/high(약 19개)는 `npm audit fix --force`가 필요하고 이건 `@nestjs/typeorm`/`webpack` 같은 핵심 의존성의 메이저 버전을 올린다 — 회귀 위험이 커서 별도 계획 없이 지금 밀어붙이지 않았다.
-- **LLM 호출 rate limiter의 레이스 컨디션**: `LLMService`가 마지막 호출 시각을 인스턴스 필드 하나로 관리하는데, 동시에 여러 세션이 호출하면 둘 다 같은 대기 시간을 계산해서 거의 동시에 API를 호출할 수 있다 — 실제 데이터 정합성 문제는 아니고 Gemini 429/비용 문제라 우선순위를 낮게 뒀다.
+- **`npm audit` 잔여 취약점 (10개, 전부 NestJS v11 필요)**: `@nestjs/core`/`@nestjs/swagger`가 끌어오는 `lodash`/`js-yaml` 등은 `@nestjs/core@11.1.28`/`@nestjs/swagger@11.4.5`로 올려야만 고쳐지는데, `package.json`이 `^10.0.0`으로 못박혀 있고 NestJS 메이저 업그레이드는 프레임워크 전체(DI, 데코레이터, 모듈 시스템)에 영향을 줄 수 있는 큰 변경이라 회귀 위험 대비 지금 밀어붙이지 않았다. (32.1에서 안전하게 오버라이드 가능했던 `uuid`/`qs`/`multer`/`file-type`/`nodemailer`는 이미 해결됨.)
 
 ### B. 이 환경에서는 실제로 실행해볼 수 없는 것 (실제 배포/서비스 환경이 있어야 확인 가능)
 

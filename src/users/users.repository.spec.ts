@@ -86,6 +86,18 @@ describe('UsersRepository', () => {
       });
     });
 
+    // 회귀 테스트: User.email은 저장 시 항상 소문자로 정규화되므로, 조회
+    // 입력값도 동일하게 소문자화해야 대소문자가 다른 입력이 매칭된다.
+    it('findUserByEmail normalizes the input to lowercase before querying', async () => {
+      mockUserRepository.findOne.mockResolvedValue(null);
+
+      await repository.findUserByEmail('  Test@Example.COM  ');
+
+      expect(mockUserRepository.findOne).toHaveBeenCalledWith(
+        expect.objectContaining({ where: { email: 'test@example.com' } }),
+      );
+    });
+
     it('findUserByEmailWithDeleted includes soft-deleted rows and relations', async () => {
       mockUserRepository.findOne.mockResolvedValue(null);
 

@@ -1,0 +1,9 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(python3 -c ' *)",
+      "Bash(sh -c 'echo \"name=$0\"')",
+      "Bash(npm_config_name=TestMigration sh -c 'echo \"npm_config_name env=$npm_config_name, positional zero=$0\"')"
+    ]
+  }
+}

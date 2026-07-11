@@ -43,4 +43,16 @@ describe('AuthRepository', () => {
 
     expect(result).toBeNull();
   });
+
+  // 회귀 테스트: User.email은 저장 시 항상 소문자로 정규화되므로, 로그인 시
+  // 대소문자가 다른 이메일을 입력해도 조회가 매칭되어야 한다.
+  it('normalizes the input email to lowercase before querying (case-insensitive login)', async () => {
+    mockTypeOrmRepository.findOne.mockResolvedValue(null);
+
+    await repository.findUserbyEmail('  Test@Example.COM  ');
+
+    expect(mockTypeOrmRepository.findOne).toHaveBeenCalledWith(
+      expect.objectContaining({ where: { email: 'test@example.com' } }),
+    );
+  });
 });

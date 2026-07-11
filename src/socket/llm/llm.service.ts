@@ -27,6 +27,35 @@ export class LLMService {
 
   private readonly MIN_API_CALL_INTERVAL = getIntEnv('LLM_MIN_API_CALL_INTERVAL', 10000); // 💡 6초 -> 10초로 증가
 
+  // rate limit 체크(마지막 호출 시각 읽기 → 필요하면 대기 → 갱신)를 순차적으로
+  // 직렬화하는 락. 예전엔 이 세 단계가 호출마다 독립적으로 실행돼서, 서로 다른
+  // 세션 두 개가 거의 동시에 호출하면 둘 다 같은(오래된) lastApiCallTime을
+  // 보고 같은 대기시간을 계산한 뒤 대기가 끝나면 거의 동시에 API를 호출할 수
+  // 있었다 — MIN_API_CALL_INTERVAL 스로틀링이 사실상 무력화됨.
+  private rateLimitQueue: Promise<void> = Promise.resolve();
+
+  private async throttleApiCall(): Promise<void> {
+    const previous = this.rateLimitQueue;
+    let release!: () => void;
+    this.rateLimitQueue = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+
+    await previous;
+    try {
+      const now = Date.now();
+      const timeSinceLastCall = now - this.lastApiCallTime;
+      if (timeSinceLastCall < this.MIN_API_CALL_INTERVAL) {
+        const waitTime = this.MIN_API_CALL_INTERVAL - timeSinceLastCall;
+        this.logger.debug(`⏸️ Rate limiting: ${waitTime}ms 대기 중...`);
+        await new Promise((resolve) => setTimeout(resolve, waitTime));
+      }
+      this.lastApiCallTime = Date.now();
+    } finally {
+      release();
+    }
+  }
+
   constructor(
     private readonly configService: ConfigService,
     @Inject(forwardRef(() => VideoGateway)) public readonly videoGateway: VideoGateway,
@@ -69,16 +98,8 @@ export class LLMService {
     sessionId: string | undefined,
   ): Promise<GenerateContentStreamResult> {
     try {
-      const now = Date.now();
-      const timeSinceLastCall = now - this.lastApiCallTime;
-      
-      if (timeSinceLastCall < this.MIN_API_CALL_INTERVAL) {
-        const waitTime = this.MIN_API_CALL_INTERVAL - timeSinceLastCall;
-        this.logger.debug(`⏸️ Rate limiting (stream - ${callerInfo}): ${waitTime}ms 대기 중... (Session ID: ${sessionId || 'N/A'})`);
-        await new Promise(resolve => setTimeout(resolve, waitTime));
-      }
-      this.lastApiCallTime = Date.now();
-      
+      await this.throttleApiCall();
+
       this.logger.debug(`🤖 Gemini API 호출 시작 (스트리밍 - ${callerInfo}) (Session ID: ${sessionId || 'N/A'})`);
       this.logger.debug(`➡️ LLM 입력 프롬프트: \n${prompt.substring(0, 500)}...`);
       
@@ -114,17 +135,9 @@ export class LLMService {
     
     for (let attempt = 1; attempt <= maxRetries; attempt++) {
       try {
-        const now = Date.now();
-        const timeSinceLastCall = now - this.lastApiCallTime;
-        
-        if (timeSinceLastCall < this.MIN_API_CALL_INTERVAL) {
-          const waitTime = this.MIN_API_CALL_INTERVAL - timeSinceLastCall;
-          this.logger.debug(`⏸️ Rate limiting (flash - ${callerInfo}): ${waitTime}ms 대기 중... (Session ID: ${this.currentSessionId || 'N/A'})`); // 💡 호출자 정보 로그에 추가
-          await new Promise(resolve => setTimeout(resolve, waitTime));
-        }
-        this.lastApiCallTime = Date.now();
-        
-        const modelName = config?.model || process.env.LLM_FLASH_MODEL || 'gemini-2.5-flash-lite'; 
+        await this.throttleApiCall();
+
+        const modelName = config?.model || process.env.LLM_FLASH_MODEL || 'gemini-2.5-flash-lite';
         const model = this.genAI.getGenerativeModel({ model: modelName, systemInstruction }); 
         this.logger.debug(`🤖 Gemini API 호출 시작 (단발성 - ${callerInfo}): ${modelName} (Session ID: ${this.currentSessionId || 'N/A'})`); // 💡 호출자 정보 로그에 추가
         if (systemInstruction) {
@@ -189,15 +202,7 @@ export class LLMService {
   ): Promise<string> {
     // ... (이하 동일, 내용 생략) ...
     try {
-      const now = Date.now();
-      const timeSinceLastCall = now - this.lastApiCallTime;
-      
-      if (timeSinceLastCall < this.MIN_API_CALL_INTERVAL) {
-        const waitTime = this.MIN_API_CALL_INTERVAL - timeSinceLastCall;
-        this.logger.debug(`⏸️ Rate limiting (chat - ${callerInfo}): ${waitTime}ms 대기 중... (Session ID: ${sessionId})`); // 💡 호출자 정보 로그에 추가
-        await new Promise(resolve => setTimeout(resolve, waitTime));
-      }
-      this.lastApiCallTime = Date.now();
+      await this.throttleApiCall();
       const modelName = config?.model || process.env.LLM_FLASH_MODEL || 'gemini-2.5-flash-lite';
       
       const model = this.genAI.getGenerativeModel({ 

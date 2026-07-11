@@ -204,6 +204,12 @@ export class UsersService extends BaseService<User> {
   async sendEmailVerificationCode(
     email: string,
   ): Promise<SendEmailVerificationCodeResDto> {
+    // rate-limit 키/인증 코드 저장 키가 전부 email 문자열 그대로라, 정규화하지
+    // 않으면 Test@a.com으로 요청하고 test@a.com으로 인증하는 식의 대소문자
+    // 불일치가 서로 다른 키로 취급되어 rate limit이 사실상 우회되거나 인증
+    // 코드를 못 찾는 문제가 생긴다. User.email이 항상 소문자로 저장되는 것과
+    // 짝을 맞춘다.
+    email = email.trim().toLowerCase();
     this.logDebug(`Sending email verification code to: ${email}`);
 
     // Rate limiting: prevent spam of verification codes
@@ -253,6 +259,7 @@ export class UsersService extends BaseService<User> {
     email: string,
     verificationCode: string,
   ): Promise<EmailVerificationResDto> {
+    email = email.trim().toLowerCase();
     this.logDebug(`Verifying email code for: ${email}`);
     
     if (!verificationCode || verificationCode.length !== 8) {
@@ -373,6 +380,7 @@ export class UsersService extends BaseService<User> {
   }
 
   async requestPasswordReset(email: string): Promise<RequestPasswordResetResDto> {
+    email = email.trim().toLowerCase();
     this.logDebug(`Requesting password reset for: ${email}`);
 
     // Rate limiting: prevent spam of password reset emails
@@ -496,31 +504,34 @@ export class UsersService extends BaseService<User> {
   async restoreUser(
     restoreUser: RestoreUserReqDto,
   ): Promise<RestoreUserResDto> {
-    this.logDebug(`Restoring user: ${restoreUser.email}`);
+    // sendEmailVerificationCode가 저장한 코드 키/User.email 둘 다 소문자로
+    // 정규화되어 있으므로, 여기서도 동일하게 맞춰야 대소문자가 다른 입력이 매칭된다.
+    const email = restoreUser.email.trim().toLowerCase();
+    this.logDebug(`Restoring user: ${email}`);
 
     // 이메일 인증 코드 검증 추가
     if (!restoreUser.verificationCode) {
-      this.logWarn(`Missing verification code for restoration: ${restoreUser.email}`);
+      this.logWarn(`Missing verification code for restoration: ${email}`);
       throw new UnauthorizedAccessException('이메일 인증 코드가 필요합니다.');
     }
 
-    const storedCode = await this.usersRepository.getEmailVerificationCode(restoreUser.email);
+    const storedCode = await this.usersRepository.getEmailVerificationCode(email);
     if (storedCode !== restoreUser.verificationCode) {
-      this.logWarn(`Invalid verification code for restoration: ${restoreUser.email}`);
+      this.logWarn(`Invalid verification code for restoration: ${email}`);
       throw new UnauthorizedAccessException('인증 코드가 일치하지 않습니다.');
     }
 
     const user = await this.usersRepository.findUserByEmailWithDeleted(
-      restoreUser.email,
+      email,
     );
 
     if (!user) {
-      this.logWarn(`User not found for restoration: ${restoreUser.email}`);
-      throw new ResourceNotFoundException('User', restoreUser.email);
+      this.logWarn(`User not found for restoration: ${email}`);
+      throw new ResourceNotFoundException('User', email);
     }
 
     if (!user.localAccount) {
-      this.logWarn(`Restore attempted on non-local account: ${restoreUser.email}`);
+      this.logWarn(`Restore attempted on non-local account: ${email}`);
       throw new UnauthorizedAccessException('로컬 계정이 아닙니다.');
     }
 
@@ -530,7 +541,7 @@ export class UsersService extends BaseService<User> {
     );
 
     if (!isPasswordCorrect) {
-      this.logWarn(`Password mismatch for user restoration: ${restoreUser.email}`);
+      this.logWarn(`Password mismatch for user restoration: ${email}`);
       throw new UnauthorizedAccessException('비밀번호가 일치하지 않습니다.');
     }
 
@@ -542,9 +553,9 @@ export class UsersService extends BaseService<User> {
     });
 
     // 인증 코드 삭제
-    await this.usersRepository.deleteEmailVerificationCode(restoreUser.email);
+    await this.usersRepository.deleteEmailVerificationCode(email);
 
-    this.logDebug(`User restored successfully: ${restoreUser.email}`);
+    this.logDebug(`User restored successfully: ${email}`);
     return {
       success: true,
       data: true,

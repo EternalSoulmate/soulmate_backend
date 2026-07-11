@@ -21,11 +21,11 @@ export class InitialSchema1742649183737 implements MigrationInterface {
     );
 
     await queryRunner.query(
-      'CREATE TABLE "localAuth" ("id" SERIAL NOT NULL, "password" character varying NOT NULL, "userId" uuid NOT NULL, CONSTRAINT "REL_9d0fc8c1e5f8c09344c9c196ad" UNIQUE ("userId"), CONSTRAINT "PK_1e7c21af241c56e5a355d17a3fe" PRIMARY KEY ("id"))',
+      'CREATE TABLE "localAuth" ("createdAt" TIMESTAMP NOT NULL DEFAULT now(), "updatedAt" TIMESTAMP NOT NULL DEFAULT now(), "deletedAt" TIMESTAMP, "deleteReason" character varying, "id" SERIAL NOT NULL, "password" character varying NOT NULL, "userId" uuid NOT NULL, CONSTRAINT "REL_9d0fc8c1e5f8c09344c9c196ad" UNIQUE ("userId"), CONSTRAINT "PK_1e7c21af241c56e5a355d17a3fe" PRIMARY KEY ("id"))',
     );
 
     await queryRunner.query(
-      'CREATE TABLE "socialAuth" ("id" SERIAL NOT NULL, "socialId" character varying NOT NULL, "provider" character varying NOT NULL, "userId" uuid NOT NULL, CONSTRAINT "REL_86f405c14304ff5c93e5946265" UNIQUE ("userId"), CONSTRAINT "PK_9088988ccc47f851b483338e411" PRIMARY KEY ("id"))',
+      'CREATE TABLE "socialAuth" ("createdAt" TIMESTAMP NOT NULL DEFAULT now(), "updatedAt" TIMESTAMP NOT NULL DEFAULT now(), "deletedAt" TIMESTAMP, "deleteReason" character varying, "id" SERIAL NOT NULL, "socialId" character varying NOT NULL, "provider" character varying NOT NULL, "userId" uuid NOT NULL, CONSTRAINT "REL_86f405c14304ff5c93e5946265" UNIQUE ("userId"), CONSTRAINT "PK_9088988ccc47f851b483338e411" PRIMARY KEY ("id"))',
     );
 
     await queryRunner.query(
@@ -36,7 +36,7 @@ export class InitialSchema1742649183737 implements MigrationInterface {
       "CREATE TYPE \"public\".\"emotion_emotiontype_enum\" AS ENUM('1', '2', '3', '4', '5', '6', '7')",
     );
     await queryRunner.query(
-      'CREATE TABLE "emotion" ("id" SERIAL NOT NULL, "emotionType" "public"."emotion_emotiontype_enum" NOT NULL, "imageUrl" character varying NOT NULL, CONSTRAINT "PK_438ccbb44b03e5b3a7667278155" PRIMARY KEY ("id"))',
+      'CREATE TABLE "emotion" ("createdAt" TIMESTAMP NOT NULL DEFAULT now(), "updatedAt" TIMESTAMP NOT NULL DEFAULT now(), "deletedAt" TIMESTAMP, "deleteReason" character varying, "id" SERIAL NOT NULL, "emotionType" "public"."emotion_emotiontype_enum" NOT NULL, "imageUrl" character varying NOT NULL, CONSTRAINT "PK_438ccbb44b03e5b3a7667278155" PRIMARY KEY ("id"))',
     );
 
     await queryRunner.query(

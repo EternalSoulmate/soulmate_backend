@@ -1,5 +1,4 @@
 import {
-  BaseEntity,
   Column,
   Entity,
   JoinColumn,
@@ -7,6 +6,9 @@ import {
   PrimaryGeneratedColumn,
 } from 'typeorm';
 import { User } from './user.entity';
+// 프로젝트 공통 BaseEntity 상속 — localAuth.entity.ts와 동일한 이유
+// (감사 컬럼 부재 문제).
+import { BaseEntity } from './base.entity';
 
 export enum Provider {
   GOOGLE = 'google',

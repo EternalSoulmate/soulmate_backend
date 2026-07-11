@@ -49,6 +49,7 @@ describe('AuthService', () => {
     removeRefreshToken: jest.fn(),
     isTokenBlacklisted: jest.fn().mockResolvedValue(false),
     getUserIdByRefreshToken: jest.fn(),
+    getUserIdByRefreshTokenAndInvalidate: jest.fn(),
     addTokenToBlacklist: jest.fn(),
   };
 
@@ -391,7 +392,7 @@ describe('AuthService', () => {
         id: 'user-1',
         type: 'refresh',
       });
-      mockAuthRedisService.getUserIdByRefreshToken.mockResolvedValue('user-1');
+      mockAuthRedisService.getUserIdByRefreshTokenAndInvalidate.mockResolvedValue('user-1');
       mockAuthRepository.findUserbyEmail.mockResolvedValue({
         id: 'user-1',
         email: 'test@example.com',
@@ -405,12 +406,35 @@ describe('AuthService', () => {
       const result = await authService.refresh('old-refresh-token');
 
       expect(result.accessToken).toBe('new-access-token');
-      expect(mockAuthRedisService.removeRefreshToken).toHaveBeenCalledWith('old-refresh-token');
+      expect(mockAuthRedisService.getUserIdByRefreshTokenAndInvalidate).toHaveBeenCalledWith('old-refresh-token');
       expect(mockAuthRedisService.saveRefreshToken).toHaveBeenCalledWith(
         'user-1',
         'new-refresh-token',
         604800,
       );
+    });
+
+    // 회귀 테스트: 유효성 확인(GET)과 폐기(DEL)가 원자적으로 묶여있어야
+    // 동시에 두 번 요청해도 하나만 성공해야 한다 — atomic 메서드 하나만 호출되고
+    // 별도의 getUserIdByRefreshToken(비원자적 GET)은 호출되지 않아야 한다.
+    it('never calls the non-atomic getUserIdByRefreshToken during refresh (TOCTOU regression)', async () => {
+      mockJwtService.verifyToken.mockResolvedValue({
+        email: 'test@example.com',
+        id: 'user-1',
+        type: 'refresh',
+      });
+      mockAuthRedisService.getUserIdByRefreshTokenAndInvalidate.mockResolvedValue('user-1');
+      mockAuthRepository.findUserbyEmail.mockResolvedValue({ id: 'user-1', email: 'test@example.com' });
+      mockJwtService.getJwtToken.mockResolvedValue({
+        accessToken: 'new-access-token',
+        refreshToken: 'new-refresh-token',
+        tokenProvider: 'email',
+      });
+
+      await authService.refresh('old-refresh-token');
+
+      expect(mockAuthRedisService.getUserIdByRefreshToken).not.toHaveBeenCalled();
+      expect(mockAuthRedisService.removeRefreshToken).not.toHaveBeenCalled();
     });
 
     it('rejects when verifyToken throws (e.g. malformed or expired token)', async () => {
@@ -439,7 +463,7 @@ describe('AuthService', () => {
         id: 'user-1',
         type: 'refresh',
       });
-      mockAuthRedisService.getUserIdByRefreshToken.mockResolvedValue(null);
+      mockAuthRedisService.getUserIdByRefreshTokenAndInvalidate.mockResolvedValue(null);
 
       await expect(authService.refresh('already-used-token')).rejects.toThrow(
         RefreshTokenInvalidException,
@@ -452,7 +476,7 @@ describe('AuthService', () => {
         id: 'user-1',
         type: 'refresh',
       });
-      mockAuthRedisService.getUserIdByRefreshToken.mockResolvedValue('user-1');
+      mockAuthRedisService.getUserIdByRefreshTokenAndInvalidate.mockResolvedValue('user-1');
       mockAuthRepository.findUserbyEmail.mockResolvedValue(null);
 
       await expect(authService.refresh('valid-token')).rejects.toThrow(UserNotFoundException);

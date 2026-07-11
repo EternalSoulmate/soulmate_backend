@@ -11,8 +11,10 @@ export class AuthRepository implements IAuthRepository {
   ) {}
 
   async findUserbyEmail(email: string): Promise<User | null> {
+    // User.email은 저장 시점에 항상 소문자로 정규화되므로, 조회 입력값도
+    // 동일하게 소문자화해야 대소문자가 다른 로그인 시도(Test@a.com 등)가 매칭된다.
     return this.userRepository.findOne({
-      where: { email },
+      where: { email: email.trim().toLowerCase() },
       relations: { localAccount: true },
     });
   }

@@ -40,14 +40,20 @@ export class AuthService implements IAuthService {
   ) {}
 
   async login(loginDto: LoginDto): Promise<TokenInfo> {
-    const email =
+    const rawEmail =
       loginDto.provider === 'email'
         ? loginDto.email
         : await this.getSocialEmail(loginDto.provider, loginDto.code);
 
-    if (!email) {
+    if (!rawEmail) {
       throw new EmailRequiredException();
     }
+
+    // login-attempts:${email} rate-limit 키가 대소문자를 그대로 쓰면, 같은
+    // 계정을 Test@a.com/test@a.com/TEST@a.com처럼 케이스만 바꿔가며 시도해
+    // 잠금 임계값을 우회할 수 있다. User.email 저장/조회가 전부 소문자로
+    // 정규화되어 있는 것과 짝을 맞춘다.
+    const email = rawEmail.trim().toLowerCase();
 
     // Rate limiting: check failed login attempts
     const maxAttempts = getIntEnv('MAX_LOGIN_ATTEMPTS', 5);
@@ -258,7 +264,13 @@ export class AuthService implements IAuthService {
       throw new RefreshTokenInvalidException();
     }
 
-    const trackedUserId = await this.authRedisService.getUserIdByRefreshToken(refreshToken);
+    // 유효성 확인(GET)과 폐기(DEL)를 원자적으로 묶는다 — 예전엔 별개의
+    // getUserIdByRefreshToken(GET) 후 removeRefreshToken(DEL) 두 단계였는데,
+    // 그 사이 시간차 동안 같은 토큰으로 거의 동시에 두 번 요청하면 둘 다 GET을
+    // 통과해 각각 새 토큰 쌍을 발급받을 수 있었다(토큰 회전이 도난 탐지 수단으로
+    // 기능하지 못함). 먼저 도착한 요청만 userId를 받고, 나중 요청은 null을 받아
+    // 거부되도록 고쳤다.
+    const trackedUserId = await this.authRedisService.getUserIdByRefreshTokenAndInvalidate(refreshToken);
     if (!trackedUserId) {
       this.logger.warn(`Refresh failed: token is not tracked/already used for ${email}`);
       throw new RefreshTokenInvalidException();
@@ -270,8 +282,7 @@ export class AuthService implements IAuthService {
       throw new UserNotFoundException();
     }
 
-    // Refresh token rotation: 기존 토큰은 폐기하고 새 토큰 쌍을 발급/추적한다.
-    await this.authRedisService.removeRefreshToken(refreshToken);
+    // 위에서 이미 원자적으로 폐기됐으므로 별도 removeRefreshToken 호출이 필요 없다.
     const tokenInfo = await this.jwtService.getJwtToken(email, user.id, 'email');
     await this.authRedisService.saveRefreshToken(
       user.id,

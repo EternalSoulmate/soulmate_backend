@@ -433,4 +433,37 @@ describe('LLMService', () => {
       expect((service as any).currentSessionId).toBe('s1');
     });
   });
+
+  describe('throttleApiCall (rate-limiter concurrency regression)', () => {
+    afterEach(() => {
+      jest.useRealTimers();
+    });
+
+    // 회귀 테스트: 예전엔 "마지막 호출 시각 읽기 → 대기 → 갱신" 세 단계가
+    // 호출마다 독립적이라, 동시에 두 번 호출하면 둘 다 같은(오래된)
+    // lastApiCallTime을 보고 같은 대기시간을 계산한 뒤 거의 동시에 끝나버렸다
+    // (스로틀링 무력화). 직렬화가 제대로 되면 두 번째 호출은 첫 번째가
+    // lastApiCallTime을 갱신하고 락을 놓은 뒤에야 자기 차례의 대기를 시작하므로,
+    // 두 완료 시각 사이에 최소 MIN_API_CALL_INTERVAL만큼의 간격이 있어야 한다.
+    it('serializes concurrent calls instead of letting both compute the same wait time from a stale snapshot', async () => {
+      jest.useFakeTimers();
+      (service as any).MIN_API_CALL_INTERVAL = 1000;
+      (service as any).lastApiCallTime = Date.now(); // "방금 막 호출함" 상태로 시작
+
+      const completionTimes: number[] = [];
+      const call = async () => {
+        await (service as any).throttleApiCall();
+        completionTimes.push(Date.now());
+      };
+
+      const p1 = call();
+      const p2 = call(); // 거의 동시에(레이스 시나리오) 두 번째 호출
+
+      await jest.advanceTimersByTimeAsync(2500);
+      await Promise.all([p1, p2]);
+
+      expect(completionTimes).toHaveLength(2);
+      expect(completionTimes[1] - completionTimes[0]).toBeGreaterThanOrEqual(1000);
+    });
+  });
 });

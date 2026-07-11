@@ -18,6 +18,7 @@ describe('AuthRedisService', () => {
     srem: jest.fn(),
     smembers: jest.fn(),
     exists: jest.fn(),
+    eval: jest.fn(),
     pipeline: jest.fn(() => mockPipeline),
   };
 
@@ -72,6 +73,39 @@ describe('AuthRedisService', () => {
       await service.removeRefreshToken('unknown-token');
 
       expect(mockRedis.del).not.toHaveBeenCalled();
+      expect(mockRedis.srem).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('getUserIdByRefreshTokenAndInvalidate (atomic rotation regression)', () => {
+    // 회귀 테스트: 예전엔 GET(getUserIdByRefreshToken)과 DEL(removeRefreshToken)이
+    // 별개의 두 왕복이라, 같은 토큰으로 거의 동시에 두 번 호출하면 둘 다 GET을
+    // 통과해버릴 수 있었다. 이 메서드는 GET+DEL을 Lua 스크립트로 원자화한다 —
+    // 실제로 원자적인지는 유닛 테스트로 직접 증명할 수 없으니(단일 프로세스,
+    // mock Redis라 진짜 동시성이 없음), 대신 "GET과 DEL을 각각 호출하는 게
+    // 아니라 EVAL 스크립트 하나로 조회+삭제를 같이 요청한다"는 구현 자체를 검증한다.
+    it('uses a single EVAL (GET+DEL) instead of separate GET/DEL calls, and removes from the user set', async () => {
+      mockRedis.eval.mockResolvedValue('user-1');
+
+      const result = await service.getUserIdByRefreshTokenAndInvalidate('refresh-abc');
+
+      expect(result).toBe('user-1');
+      expect(mockRedis.eval).toHaveBeenCalledWith(
+        expect.stringContaining('GET'),
+        1,
+        'token:refresh-abc',
+      );
+      expect(mockRedis.get).not.toHaveBeenCalled();
+      expect(mockRedis.del).not.toHaveBeenCalled();
+      expect(mockRedis.srem).toHaveBeenCalledWith('token:user:user-1', 'refresh-abc');
+    });
+
+    it('returns null and skips the user-set cleanup when the token was already used/unknown', async () => {
+      mockRedis.eval.mockResolvedValue(null);
+
+      const result = await service.getUserIdByRefreshTokenAndInvalidate('already-used');
+
+      expect(result).toBeNull();
       expect(mockRedis.srem).not.toHaveBeenCalled();
     });
   });

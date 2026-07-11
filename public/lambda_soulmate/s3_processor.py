@@ -1,3 +1,4 @@
+import contextlib
 import ipaddress
 import socket
 import requests
@@ -5,16 +6,21 @@ import os
 import json
 import boto3
 from urllib.parse import urlparse
+from urllib3.util import connection as urllib3_connection
 from typing import Dict, Union
 
 s3_client = boto3.client("s3")
 
 
-def _assert_safe_url(url: str) -> None:
+def _assert_safe_url(url: str) -> str:
     """SSRF 방지: http(s) 스킴만 허용하고, 호스트가 사설/루프백/링크로컬/예약
     IP 대역(예: AWS 메타데이터 엔드포인트 169.254.169.254, 내부 VPC 대역 등)으로
     풀리는 경우 차단한다. 이 함수는 API Gateway를 통해 videoUrl을 외부에서
-    받는 경로(호출자가 s3:// 프리픽스를 안 쓰는 경우)에서만 쓰인다."""
+    받는 경로(호출자가 s3:// 프리픽스를 안 쓰는 경우)에서만 쓰인다.
+
+    검증에 사용한 IP 중 하나를 반환한다 — 호출자가 실제 요청을 이 IP로
+    고정(pin)해서, 여기서 확인한 IP와 실제로 연결하는 IP가 달라지는 DNS
+    리바인딩(호스트명을 다시 조회했을 때 공격자가 다른 IP로 응답)을 막는다."""
     parsed = urlparse(url)
     if parsed.scheme not in ("http", "https"):
         raise ValueError(f"허용되지 않는 URL 스킴입니다: {parsed.scheme}")
@@ -31,23 +37,53 @@ def _assert_safe_url(url: str) -> None:
         if ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved or ip.is_multicast:
             raise ValueError(f"내부/사설 네트워크 주소로의 요청은 허용되지 않습니다: {ip_str}")
 
+    return next(iter(resolved_ips))
+
+
+@contextlib.contextmanager
+def _pin_dns(hostname: str, ip: str):
+    """이 컨텍스트 블록 안에서 나가는 TCP 연결 중 hostname으로 향하는 것만
+    검증된 ip로 고정한다. urllib3의 저수준 create_connection만 가로채므로
+    TLS SNI/Host 헤더/인증서 검증은 여전히 원래 hostname 기준으로 정상
+    동작한다 — _assert_safe_url이 검사한 IP와 실제 요청이 붙는 IP가 달라질
+    수 없게 만드는 게 목적이다. (참고: 모듈 레벨 함수를 일시적으로 치환하는
+    방식이라 완전히 스레드 세이프하진 않지만, 이 Lambda 핸들러는 요청당
+    단일 스레드로 실행되는 전제라 실사용에는 영향이 없다.)"""
+    original_create_connection = urllib3_connection.create_connection
+
+    def _patched(address, *args, **kwargs):
+        host, port = address
+        if host == hostname:
+            address = (ip, port)
+        return original_create_connection(address, *args, **kwargs)
+
+    urllib3_connection.create_connection = _patched
+    try:
+        yield
+    finally:
+        urllib3_connection.create_connection = original_create_connection
+
 
 # ----------------------------------------------------------------------
 # 기존 함수: URL을 통한 다운로드
 # ----------------------------------------------------------------------
 def download_file_from_url(url: str, local_path: str) -> str:
     """퍼블릭 URL(http/https)에서 파일을 다운로드합니다."""
-    _assert_safe_url(url)
+    pinned_ip = _assert_safe_url(url)
+    hostname = urlparse(url).hostname
     os.makedirs(os.path.dirname(local_path), exist_ok=True)
     print(f"Downloading file from URL: {url}")
     # 리다이렉트를 따라가면 최초 검증을 우회해 내부 주소로 재전송될 수 있으므로
-    # 리다이렉트는 허용하지 않는다.
-    response = requests.get(url, stream=True, allow_redirects=False, timeout=30)
-    if response.status_code != 200:
-        raise RuntimeError(f"Download failed: {response.status_code}")
-    with open(local_path, "wb") as f:
-        for chunk in response.iter_content(chunk_size=8192):
-            f.write(chunk)
+    # 리다이렉트는 허용하지 않는다. 검증에 쓴 IP로 실제 연결도 고정(pin)해서,
+    # _assert_safe_url 호출 이후 requests가 내부적으로 다시 DNS를 조회할 때
+    # 공격자가 다른(내부망) IP로 응답하는 DNS 리바인딩을 막는다.
+    with _pin_dns(hostname, pinned_ip):
+        response = requests.get(url, stream=True, allow_redirects=False, timeout=30)
+        if response.status_code != 200:
+            raise RuntimeError(f"Download failed: {response.status_code}")
+        with open(local_path, "wb") as f:
+            for chunk in response.iter_content(chunk_size=8192):
+                f.write(chunk)
     print("Download complete.")
     return local_path
 
