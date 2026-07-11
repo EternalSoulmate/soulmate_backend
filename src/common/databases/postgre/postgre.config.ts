@@ -8,25 +8,34 @@ type PostgresConfig = TypeOrmModuleOptions & {
   type: 'postgres';
 };
 
-const dbConfig: PostgresConfig = {
-  type: 'postgres',
-  host: process.env.DB_HOST,
-  port: getIntEnv('DB_PORT', 5432),
-  username: process.env.DB_USERNAME,
-  password: process.env.DB_PASSWORD,
-  database: process.env.DB_NAME,
-  entities: [`${__dirname}/../../**/*.entity{.ts,.js}`],
-  synchronize: process.env.NODE_ENV !== 'production',
-  // Connection pool settings for production
-  poolSize: getIntEnv('DB_POOL_SIZE', 20),
-  extra: {
-    max: getIntEnv('DB_POOL_MAX', 50),
-    min: getIntEnv('DB_POOL_MIN', 5),
-    idleTimeoutMillis: getIntEnv('DB_IDLE_TIMEOUT', 30000),
-    connectionTimeoutMillis: getIntEnv('DB_CONNECTION_TIMEOUT', 10000),
-  },
-  logging: process.env.NODE_ENV === 'development',
-};
+// dbConfig를 모듈 최상단 const로 두면 이 파일이 require()되는 즉시(=Nest가
+// ConfigModule.forRoot()로 .env를 로드하기 한참 전에) process.env를 읽어버린다.
+// docker-compose처럼 OS 프로세스 환경에 값이 이미 박혀있는 배포 환경에서는
+// 우연히 문제가 없었지만, .env 파일에만 의존하는 로컬 `npm run start:dev`에서는
+// DB_HOST/DB_PORT 등이 전부 undefined인 채로 굳어버려 기본 포트(5432)로
+// 연결을 시도하다 실패한다 (실제 로컬 부팅 테스트에서 재현됨). 그래서 실제
+// 연결 시점(생성자 호출 시점)에 process.env를 읽도록 함수로 미룬다.
+function buildDbConfig(): PostgresConfig {
+  return {
+    type: 'postgres',
+    host: process.env.DB_HOST,
+    port: getIntEnv('DB_PORT', 5432),
+    username: process.env.DB_USERNAME,
+    password: process.env.DB_PASSWORD,
+    database: process.env.DB_NAME,
+    entities: [`${__dirname}/../../**/*.entity{.ts,.js}`],
+    synchronize: process.env.NODE_ENV !== 'production',
+    // Connection pool settings for production
+    poolSize: getIntEnv('DB_POOL_SIZE', 20),
+    extra: {
+      max: getIntEnv('DB_POOL_MAX', 50),
+      min: getIntEnv('DB_POOL_MIN', 5),
+      idleTimeoutMillis: getIntEnv('DB_IDLE_TIMEOUT', 30000),
+      connectionTimeoutMillis: getIntEnv('DB_CONNECTION_TIMEOUT', 10000),
+    },
+    logging: process.env.NODE_ENV === 'development',
+  };
+}
 
 export class PostgresConnection implements DatabaseConnection<DataSource> {
   private connection!: DataSource;
@@ -40,7 +49,7 @@ export class PostgresConnection implements DatabaseConnection<DataSource> {
   private readonly retryDelay = getIntEnv('DB_RETRY_DELAY_MS', 2000);
 
   constructor() {
-    this.config = { ...dbConfig };
+    this.config = buildDbConfig();
   }
 
   async connect(): Promise<void> {
@@ -99,10 +108,13 @@ export class PostgresConnection implements DatabaseConnection<DataSource> {
   }
 }
 
+// TypeORM CLI(db:migration 등)는 docker compose exec로 컨테이너 안에서 실행되어
+// OS 프로세스 환경변수가 이미 채워진 상태이므로 dotenv 타이밍 문제가 없다.
+// 그래도 일관성을 위해 동일한 지연 빌더를 사용한다.
 const dataSource = new DataSource({
-  ...dbConfig,
+  ...buildDbConfig(),
   migrations: [`${__dirname}/migrations/**/*{.ts,.js}`],
   logging: true,
 });
 
-export default dataSource; 
+export default dataSource;

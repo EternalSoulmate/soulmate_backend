@@ -155,4 +155,151 @@ describe('UsersRepository', () => {
       expect(mockUserRepository.restore).toHaveBeenCalledWith({ id: 'user-1' });
     });
   });
+
+  describe('updateUser (not found after update)', () => {
+    it('throws when the user cannot be re-fetched after a successful update', async () => {
+      const existingUser = { id: 'user-1', version: 3, name: 'old', profileImage: null };
+      mockManager.findOne
+        .mockResolvedValueOnce(existingUser)
+        .mockResolvedValueOnce(null);
+      mockManager.merge.mockReturnValue({ ...existingUser, name: 'new' });
+      mockQueryBuilder.execute.mockResolvedValue({ affected: 1 });
+
+      await expect(repository.updateUser('user-1', { name: 'new' })).rejects.toThrow(
+        'User not found after update',
+      );
+    });
+  });
+
+  describe('createUser', () => {
+    it('saves via the plain repository when no queryRunner is given', async () => {
+      const entity = { email: 'a@a.com' };
+      mockUserRepository.create.mockReturnValue(entity);
+      mockUserRepository.save.mockResolvedValue({ id: 'user-1', ...entity });
+
+      const result = await repository.createUser({ email: 'a@a.com', name: 'A', isVerified: false } as never);
+
+      expect(mockUserRepository.save).toHaveBeenCalledWith(entity);
+      expect(result).toEqual({ id: 'user-1', ...entity });
+    });
+
+    it('saves via the queryRunner manager when one is given', async () => {
+      const entity = { email: 'a@a.com' };
+      mockUserRepository.create.mockReturnValue(entity);
+      const mockQueryRunner = { manager: { save: jest.fn().mockResolvedValue({ id: 'user-1', ...entity }) } };
+
+      const result = await repository.createUser(
+        { email: 'a@a.com', name: 'A', isVerified: false } as never,
+        mockQueryRunner as never,
+      );
+
+      expect(mockQueryRunner.manager.save).toHaveBeenCalledWith(entity);
+      expect(mockUserRepository.save).not.toHaveBeenCalled();
+      expect(result).toEqual({ id: 'user-1', ...entity });
+    });
+  });
+
+  describe('createLocalAuth', () => {
+    it('saves via the plain repository when no queryRunner is given', async () => {
+      const entity = { user: { id: 'user-1' }, password: 'hash' };
+      mockLocalAuthRepository.create.mockReturnValue(entity);
+
+      await repository.createLocalAuth('user-1', 'hash');
+
+      expect(mockLocalAuthRepository.save).toHaveBeenCalledWith(entity);
+    });
+
+    it('saves via the queryRunner manager when one is given', async () => {
+      const entity = { user: { id: 'user-1' }, password: 'hash' };
+      mockLocalAuthRepository.create.mockReturnValue(entity);
+      const mockQueryRunner = { manager: { save: jest.fn() } };
+
+      await repository.createLocalAuth('user-1', 'hash', mockQueryRunner as never);
+
+      expect(mockQueryRunner.manager.save).toHaveBeenCalledWith(entity);
+      expect(mockLocalAuthRepository.save).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('createSocialAuth', () => {
+    it('saves via the plain repository when no queryRunner is given', async () => {
+      const entity = { user: { id: 'user-1' }, provider: 'google', socialId: 'sid' };
+      mockSocialAuthRepository.create.mockReturnValue(entity);
+
+      await repository.createSocialAuth('user-1', 'google' as never, 'sid');
+
+      expect(mockSocialAuthRepository.save).toHaveBeenCalledWith(entity);
+    });
+
+    it('saves via the queryRunner manager when one is given', async () => {
+      const entity = { user: { id: 'user-1' }, provider: 'google', socialId: 'sid' };
+      mockSocialAuthRepository.create.mockReturnValue(entity);
+      const mockQueryRunner = { manager: { save: jest.fn() } };
+
+      await repository.createSocialAuth('user-1', 'google' as never, 'sid', mockQueryRunner as never);
+
+      expect(mockQueryRunner.manager.save).toHaveBeenCalledWith(entity);
+      expect(mockSocialAuthRepository.save).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('updateUserIsVerified', () => {
+    it('updates the isVerified flag by email', async () => {
+      await repository.updateUserIsVerified('a@a.com', true);
+
+      expect(mockUserRepository.update).toHaveBeenCalledWith({ email: 'a@a.com' }, { isVerified: true });
+    });
+  });
+
+  describe('updateUserPassword', () => {
+    it('updates via the plain repository manager when no queryRunner is given', async () => {
+      await repository.updateUserPassword('user-1', 'new-hash');
+
+      expect(mockManager.update).toHaveBeenCalledWith(
+        LocalAuth,
+        { userId: 'user-1' },
+        { password: 'new-hash' },
+      );
+    });
+
+    it('updates via the queryRunner manager when one is given', async () => {
+      const mockQueryRunner = { manager: { update: jest.fn() } };
+
+      await repository.updateUserPassword('user-1', 'new-hash', mockQueryRunner as never);
+
+      expect(mockQueryRunner.manager.update).toHaveBeenCalledWith(
+        LocalAuth,
+        { userId: 'user-1' },
+        { password: 'new-hash' },
+      );
+      expect(mockManager.update).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('email verification code storage (Redis passthrough)', () => {
+    it('setEmailVerificationCode stores the code with a 300s TTL', async () => {
+      const mockRedis = { set: jest.fn(), get: jest.fn(), del: jest.fn() };
+      mockRedisConnection.getConnection.mockReturnValue(mockRedis);
+
+      await repository.setEmailVerificationCode('key-1', 'CODE1234');
+
+      expect(mockRedis.set).toHaveBeenCalledWith('key-1', 'CODE1234', 'EX', 300);
+    });
+
+    it('getEmailVerificationCode reads the stored code', async () => {
+      const mockRedis = { get: jest.fn().mockResolvedValue('CODE1234') };
+      mockRedisConnection.getConnection.mockReturnValue(mockRedis);
+
+      await expect(repository.getEmailVerificationCode('key-1')).resolves.toBe('CODE1234');
+    });
+
+    it('deleteEmailVerificationCode removes the stored code', async () => {
+      const mockRedis = { del: jest.fn() };
+      mockRedisConnection.getConnection.mockReturnValue(mockRedis);
+
+      await repository.deleteEmailVerificationCode('key-1');
+
+      expect(mockRedis.del).toHaveBeenCalledWith('key-1');
+    });
+  });
 });

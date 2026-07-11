@@ -1,4 +1,12 @@
 {
   "extends": "./tsconfig.json",
-  "exclude": ["node_modules", "test", "dist", "**/*spec.ts"]
+  "compilerOptions": {
+    // clear-queue.ts가 프로젝트 루트(src 밖)에 있어서 rootDir를 명시하지 않으면
+    // TypeScript가 rootDir를 프로젝트 루트로 추론해버려, 컴파일 결과가
+    // dist/main.js가 아니라 dist/src/main.js에 생긴다. Dockerfile의 CMD와
+    // package.json의 start:prod, main.ts의 useStaticAssets 경로 계산이 전부
+    // dist/main.js 기준이라 실제 프로덕션 이미지가 부팅 자체를 못 하는 버그가 있었다.
+    "rootDir": "./src"
+  },
+  "exclude": ["node_modules", "test", "dist", "**/*spec.ts", "clear-queue.ts"]
 }

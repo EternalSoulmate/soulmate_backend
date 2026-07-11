@@ -1,17 +1,21 @@
-import { Injectable, Inject } from '@nestjs/common';
+import { Injectable } from '@nestjs/common';
 import Redis from 'ioredis';
 import { RedisConnection } from '../../common/databases/redis/redisConnect';
 
 @Injectable()
 export class AuthRedisService {
-  private readonly redis: Redis;
-
   private readonly TOKEN_PREFIX = 'token:';
 
   private readonly BLACKLIST_PREFIX = 'blacklist:';
-  
-  constructor(private readonly redisConnection: RedisConnection) {
-    this.redis = this.redisConnection.getConnection();
+
+  constructor(private readonly redisConnection: RedisConnection) {}
+
+  // RedisConnection은 onModuleInit()에서야 실제 연결을 맺는다. 생성자에서
+  // getConnection()을 즉시 호출하면 Nest의 provider 인스턴스화 순서상
+  // RedisConnection.onModuleInit()이 아직 안 끝났을 수 있어 부팅 자체가 실패한다
+  // (실제로 로컬 부팅 테스트에서 재현됨). 그래서 매 호출 시점에 지연 조회한다.
+  private get redis(): Redis {
+    return this.redisConnection.getConnection();
   }
 
   async saveRefreshToken(userId: string, refreshToken: string, ttl: number): Promise<void> {

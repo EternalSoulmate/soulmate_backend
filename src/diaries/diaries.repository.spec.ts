@@ -116,4 +116,73 @@ describe('DiariesRepository', () => {
       expect(result).toBe(0);
     });
   });
+
+  describe('findDiaryByUserId', () => {
+    it('scopes the lookup to the given user', async () => {
+      mockTypeOrmRepository.find.mockResolvedValue([{ id: 1 }]);
+
+      const result = await repository.findDiaryByUserId('user-1');
+
+      expect(mockTypeOrmRepository.find).toHaveBeenCalledWith({
+        where: { user: { id: 'user-1' } },
+      });
+      expect(result).toEqual([{ id: 1 }]);
+    });
+  });
+
+  describe('findDiaryById', () => {
+    it('looks up a diary by its primary key', async () => {
+      mockTypeOrmRepository.findOne.mockResolvedValue({ id: 42 });
+
+      const result = await repository.findDiaryById(42);
+
+      expect(mockTypeOrmRepository.findOne).toHaveBeenCalledWith({ where: { id: 42 } });
+      expect(result).toEqual({ id: 42 });
+    });
+  });
+
+  describe('findTodaysDiary (UTC day-boundary regression)', () => {
+    it('queries using UTC start/end-of-today boundaries and loads the user relation', async () => {
+      mockTypeOrmRepository.findOne.mockResolvedValue(null);
+      // 로컬 타임존이 UTC+n이어도 여전히 "그날" 안에 있도록 정오 UTC로 고정한다
+      // (findTodaysDiary는 로컬 Date의 getFullYear/Month/Date로 오늘 날짜를 구하므로
+      // 자정 근처 시각을 쓰면 실행 환경의 타임존에 따라 날짜가 하루 밀릴 수 있다).
+      const fixedNow = new Date('2026-07-10T12:00:00.000Z');
+      jest.useFakeTimers().setSystemTime(fixedNow);
+
+      try {
+        await repository.findTodaysDiary('user-1');
+      } finally {
+        jest.useRealTimers();
+      }
+
+      const call = mockTypeOrmRepository.findOne.mock.calls[0][0];
+      const betweenArgs = call.where.date;
+      expect(betweenArgs._value[0].toISOString()).toBe('2026-07-10T00:00:00.000Z');
+      expect(betweenArgs._value[1].toISOString()).toBe('2026-07-10T23:59:59.999Z');
+      expect(call.where.user).toEqual({ id: 'user-1' });
+      expect(call.relations).toEqual({ user: true });
+    });
+  });
+
+  describe('updateDiary', () => {
+    it('updates only the todayDiary field for the given id', async () => {
+      mockTypeOrmRepository.update.mockResolvedValue({ affected: 1 });
+
+      await repository.updateDiary(1, 'new content');
+
+      expect(mockTypeOrmRepository.update).toHaveBeenCalledWith(1, { todayDiary: 'new content' });
+    });
+  });
+
+  describe('updateDiaryContent', () => {
+    it('passes the full update DTO through to the repository', async () => {
+      const dto = { todayDiary: 'new content', advice: 'new advice' };
+      mockTypeOrmRepository.update.mockResolvedValue({ affected: 1 });
+
+      await repository.updateDiaryContent(1, dto as never);
+
+      expect(mockTypeOrmRepository.update).toHaveBeenCalledWith(1, dto);
+    });
+  });
 });

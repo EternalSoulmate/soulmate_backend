@@ -1,7 +1,7 @@
 import { Injectable } from '@nestjs/common';
 import { DiariesRepository } from './diaries.repository';
 import { CreateDiaryDto } from './dto/createDiary.dto';
-import { DiariesException } from './diaries.exception';
+import { DiaryNotFoundException, InvalidDateException, DiaryNotCreatedException, DiaryNotUpdatedException, DiaryNotDeletedException } from './diaries.exception';
 import { Diary, EmotionData } from 'src/common/databases/postgre/entity/diary.entity';
 import { UpdateResult } from 'typeorm';
 import { BaseService } from '../common/base/base.service';
@@ -45,14 +45,14 @@ export class DiariesService extends BaseService<Diary> {
   async update(id: number, data: UpdateDiaryInput): Promise<Diary> {
     const existing = await this.findById(id);
     if (!existing) {
-      throw DiariesException.DiaryNotFound();
+      throw new DiaryNotFoundException();
     }
     if (data.todayDiary) {
       await this.updateDiary(id, existing.userId, data.todayDiary);
     }
     const diary = await this.findById(id);
     if (!diary) {
-      throw DiariesException.DiaryNotFound();
+      throw new DiaryNotFoundException();
     }
     return diary;
   }
@@ -60,7 +60,7 @@ export class DiariesService extends BaseService<Diary> {
   async delete(id: number): Promise<void> {
     const existing = await this.findById(id);
     if (!existing) {
-      throw DiariesException.DiaryNotFound();
+      throw new DiaryNotFoundException();
     }
     await this.deleteDiary(id, existing.userId);
   }
@@ -78,7 +78,7 @@ export class DiariesService extends BaseService<Diary> {
     // Validate userId format
     if (!userId || typeof userId !== 'string') {
       this.logWarn(`Invalid userId provided: ${userId}`);
-      throw DiariesException.DiaryNotFound();
+      throw new DiaryNotFoundException();
     }
 
     // findDiaryByUserId는 이미 user.id = userId 조건으로 조회하므로 결과는 항상 해당 사용자 소유
@@ -103,7 +103,7 @@ export class DiariesService extends BaseService<Diary> {
       year < 2000 || year > 2100 || month < 1 || month > 12 || date < 1 || date > 31
     ) {
       this.logWarn(`Invalid date parameters: ${year}-${month}-${date}`);
-      throw DiariesException.InvalidDate();
+      throw new InvalidDateException();
     }
     
     // findDiariesByDate는 이미 user.id = userId 조건으로 조회하므로 결과는 항상 해당 사용자 소유
@@ -116,7 +116,7 @@ export class DiariesService extends BaseService<Diary> {
 
     if (!diary) {
       this.logWarn(`Diary not found for user: ${userId}, date: ${year}-${month}-${date}`);
-      throw DiariesException.DiaryNotFound();
+      throw new DiaryNotFoundException();
     }
 
     return diary;
@@ -127,7 +127,7 @@ export class DiariesService extends BaseService<Diary> {
 
     if (!Number.isInteger(year) || !Number.isInteger(month) || year < 2000 || year > 2100 || month < 1 || month > 12) {
       this.logWarn(`Invalid month parameters: ${year}-${month}`);
-      throw DiariesException.InvalidDate();
+      throw new InvalidDateException();
     }
 
     const diaries = await this.diariesRepository.findDiariesByMonth(userId, year, month);
@@ -141,7 +141,7 @@ export class DiariesService extends BaseService<Diary> {
     // Validate input
     if (!userId || !createDiaryDto) {
       this.logError('Missing required parameters for diary creation');
-      throw DiariesException.DiaryNotCreated();
+      throw new DiaryNotCreatedException();
     }
     
     // Sanitize free-text fields to prevent XSS. image/singURL은 @IsUrl()로
@@ -172,7 +172,7 @@ export class DiariesService extends BaseService<Diary> {
 
       if (!diary) {
         this.logError('Failed to create diary');
-        throw DiariesException.DiaryNotCreated();
+        throw new DiaryNotCreatedException();
       }
 
       this.logDebug(`New diary created successfully: ${diary.id}`);
@@ -221,7 +221,7 @@ export class DiariesService extends BaseService<Diary> {
 
     if (!diary || diary.userId !== userId) {
       this.logWarn(`Diary not found or not owned by user for update: ${id}`);
-      throw DiariesException.DiaryNotFound();
+      throw new DiaryNotFoundException();
     }
 
     const sanitizedTodayDiary = this.sanitizeHtml(todayDiary);
@@ -229,7 +229,7 @@ export class DiariesService extends BaseService<Diary> {
 
     if (!updatedDiary.affected) {
       this.logError(`Failed to update diary: ${id}`);
-      throw DiariesException.DiaryNotUpdated();
+      throw new DiaryNotUpdatedException();
     }
 
     this.logDebug(`Diary updated successfully: ${id}`);
@@ -242,14 +242,14 @@ export class DiariesService extends BaseService<Diary> {
 
     if (!diary || diary.userId !== userId) {
       this.logWarn(`Diary not found or not owned by user for deletion: ${id}`);
-      throw DiariesException.DiaryNotFound();
+      throw new DiaryNotFoundException();
     }
 
     const deletedDiary = await this.diariesRepository.deleteDiary(id);
 
     if (!deletedDiary) {
       this.logError(`Failed to delete diary: ${id}`);
-      throw DiariesException.DiaryNotDeleted();
+      throw new DiaryNotDeletedException();
     }
 
     this.logDebug(`Diary deleted successfully: ${id}`);

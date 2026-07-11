@@ -7,6 +7,7 @@ import { VideoS3Service } from '../../common/databases/s3/video-s3.service';
 import { LLMService } from '../llm/llm.service';
 import { DiariesService } from '../../diaries/diaries.service';
 import { CryptoService } from '../../common/security/crypto.service';
+import { EmotionType } from '../../common/databases/postgre/entity/diary.entity';
 
 describe('VideoService (core logic)', () => {
   let service: VideoService;
@@ -17,8 +18,12 @@ describe('VideoService (core logic)', () => {
   const mockLlmService = {
     setCurrentSessionId: jest.fn(),
     clearConversation: jest.fn(),
+    generateFinalDiary: jest.fn(),
+    generateRealtimeDiaryStream: jest.fn(),
+    callGeminiWithHistory: jest.fn().mockResolvedValue(undefined),
+    videoGateway: { server: { to: jest.fn().mockReturnValue({ emit: jest.fn() }) } },
   };
-  const mockDiariesService = {};
+  const mockDiariesService = { createDiary: jest.fn() };
   const mockCryptoService = {
     calculateHash: jest.fn(),
     verifySignature: jest.fn(),
@@ -394,6 +399,387 @@ describe('VideoService (core logic)', () => {
 
       expect((service as any).frameBuffer.get('s1')).toHaveLength(1);
       expect((service as any).sessionMemoryUsage.get('s1')).toBeGreaterThan(0);
+    });
+  });
+
+  describe('generateAndSaveFinalDiary', () => {
+    const baseFinalDiary = {
+      date: new Date('2026-07-10T00:00:00.000Z'),
+      todayDiary: '오늘의 일기',
+      advice: '조언',
+      emotionData: [],
+    };
+
+    it('aggregates session emotions into an average-scored top-3 before calling the LLM', async () => {
+      (service as any).sessionEmotions.set('s1', [
+        { emotions: [{ type: 'happiness', score: 10 }, { type: 'anger', score: 4 }] },
+        { emotions: [{ type: 'happiness', score: 30 }] },
+      ]);
+      mockLlmService.generateFinalDiary.mockResolvedValue(baseFinalDiary);
+      mockDiariesService.createDiary.mockResolvedValue({ id: 1 });
+
+      await service.generateAndSaveFinalDiary('s1', 'user-1');
+
+      // happiness 평균 = (10+30)/2 = 20, anger 평균 = 4 → happiness가 먼저 와야 한다
+      expect(mockLlmService.generateFinalDiary).toHaveBeenCalledWith('s1', [
+        { type: 'happiness', score: 20 },
+        { type: 'anger', score: 4 },
+      ]);
+    });
+
+    it('calls the LLM with an empty top3 list when there is no accumulated emotion data', async () => {
+      mockLlmService.generateFinalDiary.mockResolvedValue(baseFinalDiary);
+      mockDiariesService.createDiary.mockResolvedValue({ id: 1 });
+
+      await service.generateAndSaveFinalDiary('unknown-session', 'user-1');
+
+      expect(mockLlmService.generateFinalDiary).toHaveBeenCalledWith('unknown-session', []);
+    });
+
+    it('maps known LLM emotion strings to the DB enum and saves the diary', async () => {
+      mockLlmService.generateFinalDiary.mockResolvedValue({
+        ...baseFinalDiary,
+        emotionData: [
+          { emotion: 'Happiness', score: 87, summary: '기쁨 요약', cause: '기쁨 원인' },
+        ],
+      });
+      mockDiariesService.createDiary.mockResolvedValue({ id: 42 });
+
+      await service.generateAndSaveFinalDiary('s1', 'user-1');
+
+      expect(mockDiariesService.createDiary).toHaveBeenCalledWith('user-1', expect.objectContaining({
+        emotionData: [{ emotion: EmotionType.HAPPINESS, summary: '기쁨 요약', cause: '기쁨 원인' }],
+        todayDiary: baseFinalDiary.todayDiary,
+        advice: baseFinalDiary.advice,
+      }));
+    });
+
+    it('falls back to NEUTRAL for an unrecognized emotion string', async () => {
+      mockLlmService.generateFinalDiary.mockResolvedValue({
+        ...baseFinalDiary,
+        emotionData: [{ emotion: 'not-a-real-emotion', summary: 's', cause: 'c' }],
+      });
+      mockDiariesService.createDiary.mockResolvedValue({ id: 1 });
+
+      await service.generateAndSaveFinalDiary('s1', 'user-1');
+
+      const savedDto = mockDiariesService.createDiary.mock.calls[0][1];
+      expect(savedDto.emotionData[0].emotion).toBe(EmotionType.NEUTRAL);
+    });
+
+    it('fills in default summary/cause text when the LLM omits them', async () => {
+      mockLlmService.generateFinalDiary.mockResolvedValue({
+        ...baseFinalDiary,
+        emotionData: [{ emotion: 'happiness', summary: '', cause: undefined }],
+      });
+      mockDiariesService.createDiary.mockResolvedValue({ id: 1 });
+
+      await service.generateAndSaveFinalDiary('s1', 'user-1');
+
+      const savedDto = mockDiariesService.createDiary.mock.calls[0][1];
+      expect(savedDto.emotionData[0].summary).toBe('감정이 감지되었습니다');
+      expect(savedDto.emotionData[0].cause).toBe('대화 내용을 바탕으로 감정이 분석되었습니다');
+    });
+
+    it('still returns the generated diary when saving to the DB fails', async () => {
+      mockLlmService.generateFinalDiary.mockResolvedValue(baseFinalDiary);
+      mockDiariesService.createDiary.mockRejectedValue(new Error('db down'));
+
+      const result = await service.generateAndSaveFinalDiary('s1', 'user-1');
+
+      expect(result).toEqual(baseFinalDiary);
+    });
+
+    it('propagates an error when the LLM call itself fails', async () => {
+      mockLlmService.generateFinalDiary.mockRejectedValue(new Error('llm down'));
+
+      await expect(service.generateAndSaveFinalDiary('s1', 'user-1')).rejects.toThrow('llm down');
+      expect(mockDiariesService.createDiary).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('generateRealtimeDiaryFromEmotion', () => {
+    it('sets the session id and delegates to the LLM streaming call', async () => {
+      mockLlmService.generateRealtimeDiaryStream.mockResolvedValue(undefined);
+
+      await service.generateRealtimeDiaryFromEmotion('s1', [{ type: 'happiness' as never, score: 1 }]);
+
+      expect(mockLlmService.setCurrentSessionId).toHaveBeenCalledWith('s1');
+      expect(mockLlmService.generateRealtimeDiaryStream).toHaveBeenCalledWith('s1', [
+        { type: 'happiness', score: 1 },
+      ]);
+    });
+
+    it('emits a diary-stream-error over the gateway when the LLM call fails', async () => {
+      mockLlmService.generateRealtimeDiaryStream.mockRejectedValue(new Error('stream failed'));
+      const emit = jest.fn();
+      mockLlmService.videoGateway.server.to.mockReturnValue({ emit });
+
+      await service.generateRealtimeDiaryFromEmotion('s1', []);
+
+      expect(mockLlmService.videoGateway.server.to).toHaveBeenCalledWith('s1');
+      expect(emit).toHaveBeenCalledWith('diary-stream-error', expect.any(Object));
+    });
+
+    it('does not throw even if emitting the error itself fails', async () => {
+      mockLlmService.generateRealtimeDiaryStream.mockRejectedValue(new Error('stream failed'));
+      mockLlmService.videoGateway.server.to.mockImplementation(() => {
+        throw new Error('no gateway');
+      });
+
+      await expect(service.generateRealtimeDiaryFromEmotion('s1', [])).resolves.toBeUndefined();
+    });
+  });
+
+  describe('session lifecycle helpers', () => {
+    it('forceCleanupSession clears all per-session timers/maps and triggers queue processing', async () => {
+      const sessionId = 's1';
+      (service as any).activeStreams.set(sessionId, { sessionId });
+      (service as any).frameBuffer.set(sessionId, []);
+      (service as any).sessionEmotions.set(sessionId, [{}]);
+      const processWaitingQueueSpy = jest.spyOn(service as any, 'processWaitingQueue');
+
+      await (service as any).forceCleanupSession(sessionId);
+
+      expect((service as any).activeStreams.has(sessionId)).toBe(false);
+      expect((service as any).sessionEmotions.has(sessionId)).toBe(false);
+      expect(mockVideoS3Service.cleanupSessionFrames).toHaveBeenCalledWith(sessionId);
+      expect(mockLlmService.clearConversation).toHaveBeenCalledWith(sessionId);
+      expect(processWaitingQueueSpy).toHaveBeenCalled();
+    });
+
+    it('forceCleanupSession does not throw when S3 cleanup fails', async () => {
+      const sessionId = 's1';
+      (service as any).activeStreams.set(sessionId, { sessionId });
+      mockVideoS3Service.cleanupSessionFrames.mockRejectedValueOnce(new Error('s3 down'));
+
+      await expect((service as any).forceCleanupSession(sessionId)).resolves.toBeUndefined();
+    });
+
+    it('cleanupAllSessions force-cleans every active session', async () => {
+      (service as any).activeStreams.set('s1', { sessionId: 's1' });
+      (service as any).activeStreams.set('s2', { sessionId: 's2' });
+
+      await service.cleanupAllSessions();
+
+      expect((service as any).activeStreams.size).toBe(0);
+      expect(mockVideoS3Service.cleanupSessionFrames).toHaveBeenCalledWith('s1');
+      expect(mockVideoS3Service.cleanupSessionFrames).toHaveBeenCalledWith('s2');
+    });
+
+    it('processWaitingQueue starts queued sessions up to the available capacity', async () => {
+      (service as any).waitingQueue.push({ sessionId: 'q1', userId: 'user-1', quality: { width: 640, height: 480 }, timestamp: Date.now() });
+
+      await (service as any).processWaitingQueue();
+
+      expect((service as any).activeStreams.has('q1')).toBe(true);
+      expect((service as any).waitingQueue).toHaveLength(0);
+    });
+
+    it('processWaitingQueue drops a session that fails to start instead of retrying forever', async () => {
+      (service as any).waitingQueue.push({ sessionId: 'bad session id!', userId: 'user-1', quality: { width: 640, height: 480 }, timestamp: Date.now() });
+      // sessionId 자체가 유효성 검증(정규식)을 통과 못 하게 해서 startVideoStream 내부에서
+      // 즉시 실패하게 만든다. availableSlots가 정확히 1이 되도록 나머지 슬롯을 채운다
+      // (모두 채우면 processWaitingQueue가 아예 early-return해서 큐를 건드리지 않는다).
+      for (let i = 0; i < (service as any).MAX_CONCURRENT_SESSIONS - 1; i++) {
+        (service as any).activeStreams.set(`filler-${i}`, { sessionId: `filler-${i}` });
+      }
+
+      await (service as any).processWaitingQueue();
+
+      expect((service as any).waitingQueue).toHaveLength(0);
+    });
+  });
+
+  describe('read-only session accessors', () => {
+    beforeEach(() => {
+      (service as any).activeStreams.set('s1', {
+        sessionId: 's1',
+        userId: 'user-1',
+        timestamp: Date.now() - 5000,
+        quality: { width: 640, height: 480 },
+      });
+    });
+
+    it('getStreamStatistics returns null for an unknown session', () => {
+      expect(service.getStreamStatistics('unknown')).toBeNull();
+    });
+
+    it('getStreamStatistics summarizes frame/segment counts for a known session', () => {
+      (service as any).frameBuffer.set('s1', [{ timestamp: Date.now() }]);
+      (service as any).segmentCounters.set('s1', 2);
+
+      const stats = service.getStreamStatistics('s1');
+
+      expect(stats).toMatchObject({
+        sessionId: 's1',
+        video: expect.objectContaining({ totalFrames: 1, totalSegments: 2 }),
+      });
+    });
+
+    it('updateStreamQuality updates the quality of an active stream', async () => {
+      await service.updateStreamQuality('s1', { width: 1280, height: 720 } as never);
+
+      expect((service as any).activeStreams.get('s1').quality).toEqual({ width: 1280, height: 720 });
+    });
+
+    it('updateStreamQuality throws for an unknown session', async () => {
+      await expect(service.updateStreamQuality('unknown', {} as never)).rejects.toThrow();
+    });
+
+    it('changeSegmentUploadInterval replaces the existing interval', () => {
+      const oldInterval = setInterval(() => {}, 1000);
+      (service as any).videoSegmentIntervals.set('s1', oldInterval);
+
+      service.changeSegmentUploadInterval('s1', 2000);
+
+      expect((service as any).videoSegmentIntervals.get('s1')).not.toBe(oldInterval);
+    });
+
+    it('getSegmentUploadStatus reports active status per session', () => {
+      (service as any).segmentCounters.set('s1', 3);
+      (service as any).videoSegmentIntervals.set('s1', setInterval(() => {}, 1000));
+
+      expect(service.getSegmentUploadStatus()).toEqual([
+        { sessionId: 's1', video: { active: true, segmentCount: 3 } },
+      ]);
+    });
+
+    it('getSessionSegments returns the segment counter for a session', () => {
+      (service as any).segmentCounters.set('s1', 4);
+
+      expect(service.getSessionSegments('s1')).toEqual({
+        video: { segmentNumber: 4, totalSegments: 4 },
+      });
+    });
+
+    it('getSessionEmotions returns an empty array when none were recorded', () => {
+      expect(service.getSessionEmotions('s1')).toEqual([]);
+    });
+
+    it('getSessionEmotionSummary returns zeroed-out data for a session with no emotions', () => {
+      expect(service.getSessionEmotionSummary('s1')).toEqual({
+        averageEmotions: [],
+        dominantEmotions: [],
+        emotionTimeline: [],
+        totalFramesAnalyzed: 0,
+      });
+    });
+
+    it('getSessionEmotionSummary averages scores and ranks dominant emotions', () => {
+      (service as any).sessionEmotions.set('s1', [
+        { emotions: [{ type: 'happiness', score: 10 }, { type: 'anger', score: 90 }] },
+        { emotions: [{ type: 'happiness', score: 30 }] },
+      ]);
+
+      const summary = service.getSessionEmotionSummary('s1');
+
+      expect(summary.totalFramesAnalyzed).toBe(2);
+      expect(summary.dominantEmotions[0]).toBe('anger');
+      expect(summary.averageEmotions).toEqual(
+        expect.arrayContaining([
+          { type: 'happiness', score: 20 },
+          { type: 'anger', score: 90 },
+        ]),
+      );
+    });
+
+    it('uploadCurrentSegmentToS3 reports the segment number on success', async () => {
+      (service as any).frameBuffer.set('s1', []);
+
+      const result = await service.uploadCurrentSegmentToS3('s1');
+
+      expect(result).toContain('업로드 완료');
+    });
+
+    it('uploadCurrentSegmentToS3 returns null when the segment upload throws', async () => {
+      jest.spyOn(service as any, 'createAndUploadVideoSegment').mockRejectedValueOnce(new Error('boom'));
+
+      const result = await service.uploadCurrentSegmentToS3('s1');
+
+      expect(result).toBeNull();
+    });
+  });
+
+  describe('calculateDynamicBufferSize', () => {
+    afterEach(() => {
+      jest.spyOn(process, 'memoryUsage').mockRestore();
+    });
+
+    it('shrinks the buffer under high heap pressure', () => {
+      jest.spyOn(process, 'memoryUsage').mockReturnValue({
+        heapUsed: 500 * 1024 * 1024,
+        heapTotal: 0,
+        rss: 0,
+        external: 0,
+        arrayBuffers: 0,
+      });
+
+      expect((service as any).calculateDynamicBufferSize(10)).toBeLessThan(100);
+    });
+
+    it('grows the buffer under low heap pressure', () => {
+      jest.spyOn(process, 'memoryUsage').mockReturnValue({
+        heapUsed: 100 * 1024 * 1024,
+        heapTotal: 0,
+        rss: 0,
+        external: 0,
+        arrayBuffers: 0,
+      });
+
+      expect((service as any).calculateDynamicBufferSize(10)).toBeGreaterThan(0);
+    });
+  });
+
+  describe('processAudioFrame', () => {
+    const baseAudioDto = { sessionId: 's1', frameId: 'f1', audioData: Buffer.alloc(200).toString('base64') };
+
+    beforeEach(() => {
+      (service as any).activeStreams.set('s1', { sessionId: 's1' });
+      (service as any).sessionRequestCounts.set('s1', 0);
+    });
+
+    it('returns null for an inactive session', async () => {
+      await expect(service.processAudioFrame({ ...baseAudioDto, sessionId: 'inactive' } as never)).resolves.toBeNull();
+    });
+
+    it('returns null when the STT client failed to initialize', async () => {
+      (service as any).speechClient = undefined;
+
+      await expect(service.processAudioFrame(baseAudioDto as never)).resolves.toBeNull();
+    });
+
+    it('returns null for an audio buffer that is too small to be meaningful', async () => {
+      (service as any).speechClient = { recognize: jest.fn() };
+
+      await expect(
+        service.processAudioFrame({ ...baseAudioDto, audioData: Buffer.alloc(10).toString('base64') } as never),
+      ).resolves.toBeNull();
+      expect((service as any).speechClient.recognize).not.toHaveBeenCalled();
+    });
+
+    it('returns the transcription and forwards it to the LLM on success', async () => {
+      (service as any).speechClient = {
+        recognize: jest.fn().mockResolvedValue([{ results: [{ alternatives: [{ transcript: '안녕하세요' }] }] }]),
+      };
+
+      const result = await service.processAudioFrame(baseAudioDto as never);
+
+      expect(result).toBe('안녕하세요');
+      expect(mockLlmService.callGeminiWithHistory).toHaveBeenCalledWith(
+        's1',
+        '안녕하세요',
+        expect.any(Object),
+        expect.any(String),
+      );
+    });
+
+    it('returns null when STT succeeds but produces no text', async () => {
+      (service as any).speechClient = {
+        recognize: jest.fn().mockResolvedValue([{ results: [] }]),
+      };
+
+      await expect(service.processAudioFrame(baseAudioDto as never)).resolves.toBeNull();
     });
   });
 });
