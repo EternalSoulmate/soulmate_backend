@@ -9,8 +9,8 @@ import {
   UseInterceptors,
   UploadedFile,
   NotFoundException,
+  BadRequestException,
 } from '@nestjs/common';
-import { User } from '../common/databases/postgre/entity/user.entity';
 import { UsersService } from './users.service';
 import { GetUser } from '../common/decorators/user.decorator';
 import { Body } from '@nestjs/common';
@@ -26,7 +26,7 @@ import {
   VerifyEmailCodeReqDto,
 } from './dto/emailAvailable';
 import { AuthGuard } from '../auth/common/auth.guard';
-import { UpdateUserReqDto, UpdateUserResDto, ChangePasswordReqDto, ChangePasswordResDto, RequestPasswordResetReqDto, RequestPasswordResetResDto, ResetPasswordReqDto, ResetPasswordResDto } from './dto/updateUser';
+import { UpdateUserReqDto, UpdateUserResDto, ChangePasswordReqDto, ChangePasswordResDto, RequestPasswordResetReqDto, RequestPasswordResetResDto, ResetPasswordReqDto, ResetPasswordResDto, UserProfileResDto } from './dto/updateUser';
 import { DeleteUserResDto } from './dto/deleteUser';
 import { RestoreUserReqDto, RestoreUserResDto } from './dto/restoreUser';
 import { FileInterceptor } from '@nestjs/platform-express';
@@ -37,12 +37,21 @@ export class UsersController {
 
   @UseGuards(AuthGuard)
   @Get()
-  async findOne(@GetUser('id') userId: string): Promise<User> {
+  async findOne(@GetUser('id') userId: string): Promise<UserProfileResDto> {
     const user = await this.usersService.findUserById(userId);
     if (!user) {
       throw new NotFoundException('User not found');
     }
-    return user;
+    // findUserById가 로드하는 localAccount 관계에는 비밀번호 bcrypt 해시가,
+    // socialAccount에는 socialId가 들어있다. User 엔티티를 그대로 반환하면
+    // 그게 다 JSON 응답에 노출되므로, 안전한 필드만 명시적으로 골라 반환한다.
+    return {
+      id: user.id,
+      email: user.email,
+      name: user.name,
+      profileImage: user.profileImage ?? null,
+      isVerified: user.isVerified,
+    };
   }
 
   @Get('email')
@@ -58,9 +67,11 @@ export class UsersController {
       limits: {
         fileSize: 5 * 1024 * 1024, // 5MB
       },
+      // 일반 Error를 던지면 전역 예외 필터가 HttpException으로 인식하지 못해
+      // 잘못된 클라이언트 입력(파일 타입 오류)인데도 500으로 응답하고 있었다.
       fileFilter: (req, file, callback) => {
         if (!file.mimetype.match(/image\/(jpeg|png|jpg|gif|webp)/)) {
-          return callback(new Error('Only image files are allowed'), false);
+          return callback(new BadRequestException('이미지 파일만 업로드할 수 있습니다.'), false);
         }
         callback(null, true);
       },
@@ -81,9 +92,11 @@ export class UsersController {
       limits: {
         fileSize: 5 * 1024 * 1024, // 5MB
       },
+      // 일반 Error를 던지면 전역 예외 필터가 HttpException으로 인식하지 못해
+      // 잘못된 클라이언트 입력(파일 타입 오류)인데도 500으로 응답하고 있었다.
       fileFilter: (req, file, callback) => {
         if (!file.mimetype.match(/image\/(jpeg|png|jpg|gif|webp)/)) {
-          return callback(new Error('Only image files are allowed'), false);
+          return callback(new BadRequestException('이미지 파일만 업로드할 수 있습니다.'), false);
         }
         callback(null, true);
       },

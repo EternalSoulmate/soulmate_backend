@@ -1,4 +1,5 @@
 import { Test, TestingModule } from '@nestjs/testing';
+import { NotFoundException } from '@nestjs/common';
 import { EmotionService } from './emotion.service';
 import { EmotionRepository } from './emotion.repository';
 
@@ -43,16 +44,17 @@ describe('EmotionService', () => {
     expect(mockEmotionRepository.createEmotion).toHaveBeenCalledWith(dto);
   });
 
-  // 회귀 테스트: update()의 affected가 null/undefined일 때도 숫자를 반환해야 한다 (과거: undefined 반환 가능했던 타입 버그)
-  it('updateEmotion returns 0 when the repository reports no affected rows', async () => {
+  // 회귀 테스트: 예전엔 affected===0이어도 그냥 0을 반환해서, 존재하지 않는 id를
+  // 수정/삭제해도 클라이언트에는 200(성공)으로 보였다. NotFound로 구분되어야 한다.
+  it('updateEmotion throws NotFoundException when the repository reports no affected rows', async () => {
     mockEmotionRepository.updateEmotion.mockResolvedValue({ affected: null });
 
-    const result = await emotionService.updateEmotion(1, { imageUrl: 'x' } as never);
-
-    expect(result).toBe(0);
+    await expect(
+      emotionService.updateEmotion(1, { imageUrl: 'x' } as never),
+    ).rejects.toThrow(NotFoundException);
   });
 
-  it('updateEmotion returns the affected row count', async () => {
+  it('updateEmotion returns the affected row count on success', async () => {
     mockEmotionRepository.updateEmotion.mockResolvedValue({ affected: 1 });
 
     const result = await emotionService.updateEmotion(1, { imageUrl: 'x' } as never);
@@ -60,9 +62,17 @@ describe('EmotionService', () => {
     expect(result).toBe(1);
   });
 
-  it('deleteEmotion delegates to the repository', async () => {
+  it('deleteEmotion delegates to the repository and succeeds when a row was deleted', async () => {
+    mockEmotionRepository.deleteEmotion.mockResolvedValue({ affected: 1 });
+
     await emotionService.deleteEmotion(1);
 
     expect(mockEmotionRepository.deleteEmotion).toHaveBeenCalledWith(1);
+  });
+
+  it('deleteEmotion throws NotFoundException when no row was deleted', async () => {
+    mockEmotionRepository.deleteEmotion.mockResolvedValue({ affected: 0 });
+
+    await expect(emotionService.deleteEmotion(999)).rejects.toThrow(NotFoundException);
   });
 });

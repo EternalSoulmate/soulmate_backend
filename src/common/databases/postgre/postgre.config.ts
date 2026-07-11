@@ -25,8 +25,12 @@ function buildDbConfig(): PostgresConfig {
     database: process.env.DB_NAME,
     entities: [`${__dirname}/../../**/*.entity{.ts,.js}`],
     synchronize: process.env.NODE_ENV !== 'production',
-    // Connection pool settings for production
-    poolSize: getIntEnv('DB_POOL_SIZE', 20),
+    // Connection pool settings for production. poolSize는 일부러 안 쓴다 —
+    // TypeORM의 Postgres 드라이버가 pg Pool을 만들 때 extra를 poolSize 위에
+    // Object.assign으로 덮어써서, poolSize를 아무리 낮게 설정해도 extra.max가
+    // 항상 실제 상한이 된다(pg_stat_activity/max_connections 기준으로 커넥션
+    // 수를 낮추려는 운영자가 DB_POOL_SIZE만 낮추고 DB_POOL_MAX는 안 건드리면
+    // 여전히 기본값 50이 적용되는 죽은 설정이었다).
     extra: {
       max: getIntEnv('DB_POOL_MAX', 50),
       min: getIntEnv('DB_POOL_MIN', 5),

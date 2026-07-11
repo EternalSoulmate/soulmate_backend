@@ -158,12 +158,19 @@ export class DiariesService extends BaseService<Diary> {
 
     if (findTodaysDiary) {
       this.logDebug(`Updating existing diary: ${findTodaysDiary.id}`);
-      const updatedDiary = await this.diariesRepository.updateDiaryContent(
+      // findTodaysDiary는 서버가 계산한 "오늘" 범위로 찾은 행인데, 여기서
+      // createDiaryDto를 그대로 update()에 넘기면 그 안의 date 필드가 이 행의
+      // date 컬럼을 덮어쓴다. 클라이언트가 실제로는 오늘이 아닌 date를 보내면
+      // (시계 오차, 타임존 버그, 조작된 요청 등) 방금 찾은 "오늘의 일기" 행이
+      // 다른 날짜로 옮겨져버리고, 같은 날 재요청이 왔을 때 더는 이 행을 찾지
+      // 못해 중복 행이 생기는 버그가 있었다. date는 서버가 찾은 값으로 고정한다.
+      const updateContent = { ...createDiaryDto, date: findTodaysDiary.date };
+      await this.diariesRepository.updateDiaryContent(
         findTodaysDiary.id,
-        createDiaryDto,
+        updateContent,
       );
       this.logDebug(`Diary updated successfully: ${findTodaysDiary.id}`);
-      return { ...findTodaysDiary, ...createDiaryDto, id: findTodaysDiary.id };
+      return { ...findTodaysDiary, ...updateContent, id: findTodaysDiary.id };
     }
 
     this.logDebug('Creating new diary');
@@ -183,8 +190,11 @@ export class DiariesService extends BaseService<Diary> {
         this.logWarn(`Concurrent diary creation detected for user: ${userId}, falling back to update`);
         const existing = await this.diariesRepository.findTodaysDiary(userId);
         if (existing) {
-          await this.diariesRepository.updateDiaryContent(existing.id, createDiaryDto);
-          return { ...existing, ...createDiaryDto, id: existing.id };
+          // 위 분기와 동일한 이유로 date는 클라이언트 값이 아니라 서버가 찾은
+          // existing.date로 고정한다.
+          const updateContent = { ...createDiaryDto, date: existing.date };
+          await this.diariesRepository.updateDiaryContent(existing.id, updateContent);
+          return { ...existing, ...updateContent, id: existing.id };
         }
       }
       throw error;

@@ -530,6 +530,23 @@ export class LLMService {
   }
 
 
+  // generateFinalDiary의 실패 경로들이 전부 `{todayDiary:'', ...}`을 조용히
+  // return만 하고 소켓 emit이 없어서, 클라이언트는 'final-diary' 이벤트를
+  // 영원히 못 받고 하염없이 대기하는 상태가 됐다(응답 자체는 성공 경로에서만
+  // emit됐음). 실패 시에도 클라이언트가 알 수 있도록 별도 이벤트를 쏜다.
+  private emitFinalDiaryError(sessionId: string, reason: string): void {
+    if (this.videoGateway && this.videoGateway.server) {
+      try {
+        this.videoGateway.server.to(sessionId).emit('final-diary-error', { sessionId, error: reason });
+      } catch (gatewayError: unknown) {
+        const gatewayErrorMessage = gatewayError instanceof Error ? gatewayError.message : String(gatewayError);
+        this.logger.warn(`최종 일기 실패 emit 실패: VideoGateway 서버에 접근 중 오류 발생 (${gatewayErrorMessage})`);
+      }
+    } else {
+      this.logger.warn('VideoGateway 서버 인스턴스 없어 emit 실패 (generateFinalDiary error path)');
+    }
+  }
+
   async generateFinalDiary(
     sessionId: string,
     allEmotions: { type: string; score: number }[],
@@ -539,10 +556,11 @@ export class LLMService {
     try {
       // 💡 [수정] KST 기준 '오늘' 날짜 객체 생성
       const today = new Date();
-      
+
       if (!allEmotions || allEmotions.length === 0) {
         this.logger.warn('감정 데이터가 없어 최종 일기 생성을 건너킵니다.');
         this.clearConversation(sessionId);
+        this.emitFinalDiaryError(sessionId, '분석된 감정 데이터가 없어 일기를 생성할 수 없습니다.');
         // 💡 [수정] string이 아닌 Date 객체 반환
         return { todayDiary: '', advice: '', date: today, emotionData: [] };
       }
@@ -568,6 +586,7 @@ export class LLMService {
         const errorMessage = llmError instanceof Error ? llmError.message : String(llmError);
         this.logger.error(`LLM 호출 실패 (generateFinalDiary): ${errorMessage}`);
         this.clearConversation(sessionId);
+        this.emitFinalDiaryError(sessionId, 'AI 응답을 받아오지 못했습니다.');
         return { todayDiary: '', date: today, advice: '', emotionData: [] };
       }
       
@@ -575,6 +594,7 @@ export class LLMService {
       if (!jsonText) {
         this.logger.error(`JSON 파싱 실패 (generateFinalDiary). 원시 응답: ${responseText?.substring(0, 500)}...`);
         this.clearConversation(sessionId);
+        this.emitFinalDiaryError(sessionId, 'AI 응답 형식이 올바르지 않습니다.');
         // 💡 [수정] string이 아닌 Date 객체 반환
         return { todayDiary: '', date: today, advice: '', emotionData: [] };
       }
@@ -589,7 +609,8 @@ export class LLMService {
         this.logger.error(`JSON 파싱 중 에러 발생 (generateFinalDiary): ${parseErrorMessage}`);
         this.logger.error(`파싱 시도 텍스트: ${jsonText.substring(0, 500)}...`);
         this.clearConversation(sessionId);
-        return { todayDiary: '', date: today, advice: '', emotionData: [] }; 
+        this.emitFinalDiaryError(sessionId, 'AI 응답 형식이 올바르지 않습니다.');
+        return { todayDiary: '', date: today, advice: '', emotionData: [] };
       }
       
       const result: DiaryGenerationResponse = {
@@ -621,6 +642,7 @@ export class LLMService {
         this.logger.error(`Stack: ${error.stack}`);
       }
       this.clearConversation(sessionId);
+      this.emitFinalDiaryError(sessionId, '일기 생성 중 알 수 없는 오류가 발생했습니다.');
       return { todayDiary: '', date: new Date(), advice: '', emotionData: [] };
     }
   }

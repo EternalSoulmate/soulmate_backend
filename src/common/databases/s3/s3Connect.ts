@@ -5,6 +5,12 @@ import { randomUUID } from 'crypto';
 
 type S3Config = S3ClientConfig;
 
+// S3Client 자체는 AWS_REGION이 없으면 이 기본값으로 폴백하는데, URL을 직접 문자열로
+// 조립하는 곳들(여기 + video-s3.service.ts)이 폴백 없이 process.env.AWS_REGION만
+// 그대로 꽂아 넣어서, 환경변수가 비어있으면 업로드는 성공해도 반환/저장되는 URL이
+// `https://bucket.s3.undefined.amazonaws.com/...`처럼 깨진 링크가 되는 불일치가 있었다.
+export const DEFAULT_AWS_REGION = 'ap-northeast-2';
+
 const ALLOWED_IMAGE_MIME_TYPES: Record<string, string> = {
   'image/jpeg': 'jpg',
   'image/jpg': 'jpg',
@@ -32,7 +38,7 @@ export class S3Connection implements DatabaseConnection<S3Client>, OnModuleInit,
     }
 
     this.config = {
-      region: process.env.AWS_REGION || 'ap-northeast-2',
+      region: process.env.AWS_REGION || DEFAULT_AWS_REGION,
       credentials: {
         accessKeyId,
         secretAccessKey,
@@ -107,7 +113,7 @@ export class S3Connection implements DatabaseConnection<S3Client>, OnModuleInit,
       }),
     );
 
-    const imageUrl = `https://${bucketName}.s3.${process.env.AWS_REGION}.amazonaws.com/${key}`;
+    const imageUrl = `https://${bucketName}.s3.${process.env.AWS_REGION || DEFAULT_AWS_REGION}.amazonaws.com/${key}`;
 
     return imageUrl;
   }

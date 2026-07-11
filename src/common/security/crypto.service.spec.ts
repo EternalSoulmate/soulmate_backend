@@ -128,6 +128,46 @@ describe('CryptoService', () => {
     });
   });
 
+  describe('validateNonce (Redis path — atomic SET NX regression)', () => {
+    // 회귀 테스트: 예전엔 GET으로 사용 여부를 먼저 확인하고 나중에 SET하는
+    // 두 단계 방식이라, 그 사이(await)에 같은 nonce로 들어온 동시 요청 두 개가
+    // 둘 다 "미사용"으로 보고 통과해버리는 TOCTOU 레이스가 있었다. SET ... NX가
+    // 원자적으로 "이미 있으면 실패"를 반환하는지 확인한다.
+    it('uses an atomic SET...NX (not a separate GET+SET) so a concurrent duplicate cannot slip through', async () => {
+      const mockRedis = { set: jest.fn() };
+      const moduleRef = await Test.createTestingModule({
+        providers: [
+          CryptoService,
+          { provide: RedisConnection, useValue: { getConnection: () => mockRedis } },
+        ],
+      }).compile();
+      const service = moduleRef.get(CryptoService);
+
+      mockRedis.set.mockResolvedValueOnce('OK');
+      await expect(service.validateNonce('nonce-1')).resolves.toBe(true);
+      expect(mockRedis.set).toHaveBeenCalledWith('nonce:nonce-1', '1', 'EX', expect.any(Number), 'NX');
+
+      // Redis 자체가 NX 조건 실패 시 null을 반환하는 것을 그대로 흉내낸다
+      // (별도의 GET 호출이 전혀 없다는 것도 함께 검증 — mockRedis에 get이 아예 없음).
+      mockRedis.set.mockResolvedValueOnce(null);
+      await expect(service.validateNonce('nonce-1')).resolves.toBe(false);
+    });
+
+    it('falls back to in-memory storage when Redis throws', async () => {
+      const mockRedis = { set: jest.fn().mockRejectedValue(new Error('redis down')) };
+      const moduleRef = await Test.createTestingModule({
+        providers: [
+          CryptoService,
+          { provide: RedisConnection, useValue: { getConnection: () => mockRedis } },
+        ],
+      }).compile();
+      const service = moduleRef.get(CryptoService);
+
+      await expect(service.validateNonce('nonce-2')).resolves.toBe(true);
+      await expect(service.validateNonce('nonce-2')).resolves.toBe(false);
+    });
+  });
+
   describe('encrypt / decrypt', () => {
     beforeEach(() => {
       process.env.ENCRYPTION_KEY = 'b'.repeat(32);

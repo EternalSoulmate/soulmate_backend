@@ -269,25 +269,37 @@ describe('LLMService', () => {
   });
 
   describe('generateFinalDiary', () => {
-    it('returns an empty diary and clears the conversation when there are no emotions', async () => {
+    // 회귀 테스트: 실패 경로들이 예외 없이 빈 todayDiary만 반환하고 소켓 emit이
+    // 전혀 없어서, 클라이언트가 'final-diary' 이벤트를 영원히 못 받고 대기하던
+    // 버그가 있었다. 실패 시 'final-diary-error'를 emit해야 한다.
+    it('returns an empty diary, clears the conversation, and emits final-diary-error when there are no emotions', async () => {
       service.initializeConversation('s1', 'hi');
+      const emit = jest.fn();
+      const to = jest.fn().mockReturnValue({ emit });
+      (service as any).videoGateway.server = { to };
 
       const result = await service.generateFinalDiary('s1', []);
 
       expect(result.todayDiary).toBe('');
       expect(service.getConversationHistory('s1')).toEqual([]);
+      expect(to).toHaveBeenCalledWith('s1');
+      expect(emit).toHaveBeenCalledWith('final-diary-error', expect.objectContaining({ sessionId: 's1' }));
     });
 
-    it('returns a fallback diary and clears the conversation when the LLM call fails', async () => {
+    it('returns a fallback diary, clears the conversation, and emits final-diary-error when the LLM call fails', async () => {
       service.initializeConversation('s1', 'hi');
       jest.spyOn((service as any).genAI, 'getGenerativeModel').mockReturnValue({
         generateContent: jest.fn().mockRejectedValue(new Error('LLM down')),
       });
+      const emit = jest.fn();
+      const to = jest.fn().mockReturnValue({ emit });
+      (service as any).videoGateway.server = { to };
 
       const result = await service.generateFinalDiary('s1', [{ type: 'sadness', score: 0.8 }]);
 
       expect(result.todayDiary).toBe('');
       expect(service.getConversationHistory('s1')).toEqual([]);
+      expect(emit).toHaveBeenCalledWith('final-diary-error', expect.objectContaining({ sessionId: 's1' }));
     });
 
     it('parses a successful response, clears the conversation, and emits final-diary to the room', async () => {

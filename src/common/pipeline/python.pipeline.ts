@@ -35,6 +35,18 @@ export class PythonPipeline {
       });
 
       if (input) {
+        // 자식 프로세스가 stdin을 읽기 전에 이미 죽어있으면 write()가 EPIPE를
+        // 낸다. Node의 EventEmitter는 'error' 리스너가 하나도 없는 상태에서
+        // error 이벤트가 발생하면 그 자체를 throw하는데, 앱 전역에
+        // uncaughtException 핸들러가 없어서 이 write 하나 때문에 서버 프로세스
+        // 전체가 죽을 수 있었다.
+        pythonProcess.stdin.on('error', (error) => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(timeout);
+          pythonProcess.kill('SIGKILL');
+          reject(error);
+        });
         pythonProcess.stdin.write(JSON.stringify(input));
         pythonProcess.stdin.end();
       }

@@ -1,4 +1,4 @@
-import { IsEmail, IsIn, IsNotEmpty, IsOptional, IsString } from 'class-validator';
+import { IsEmail, IsIn, IsNotEmpty, IsOptional, IsString, ValidateIf } from 'class-validator';
 import { ApiProperty } from '@nestjs/swagger';
 import { TokenProvider } from './common.dto';
 
@@ -32,11 +32,15 @@ export class LoginDto {
     email?: string;
 
   @ApiProperty({
-    description: '비밀번호 (이메일 로그인인 경우)',
+    description: '비밀번호 (이메일 로그인인 경우 필수)',
     example: 'password123',
     required: false,
   })
-  @IsOptional()
+  // provider가 email일 때 password를 생략하면 서비스 레이어의 검증 블록을
+  // 통째로 건너뛰어 인증 없이 로그인되는 우회가 있었다 — DTO 단계에서도
+  // email 로그인이면 password를 필수로 강제해 방어선을 하나 더 둔다.
+  @ValidateIf((o: LoginDto) => o.provider === 'email')
+  @IsNotEmpty()
   @IsString()
     password?: string;
 }

@@ -464,13 +464,12 @@ export enum EmotionType {
 #### 감정 관련 (`EmotionController`, prefix `/emotion` — **`/emotions`가 아님**, 컨트롤러 전체에 `@UseGuards(AuthGuard)` 적용)
 - `GET /emotion` - 감정 마스터 데이터 목록 조회
 - `POST /emotion` - 감정 마스터 데이터 생성
-- `PATCH /emotion/:id` - 감정 수정 — ⚠️ **실제 코드 버그**: 핸들러가 `@Param('id')`가 아니라 `@Query() emotionId: number`를 받는다(`emotion.controller.ts`). 경로의 `:id`는 어디에도 바인딩되지 않으므로, 클라이언트가 URL 경로에 id를 넣어도 무시되고 `PATCH /emotion/5?emotionId=5`처럼 쿼리스트링으로 별도로 넘겨야 실제로 동작한다. 이번 세션에서 발견만 했고 아직 수정하지 않음 — 실행/수정 필요 항목으로 [섹션 25](#25-실제로-실행배포해봐야만-확인-가능한-부분)에도 기록.
-- `DELETE /emotion/:id` - 감정 삭제 — 위와 동일한 버그(`@Query() emotionId`)
+- `PATCH /emotion/:id` - 감정 수정 (`@Param('id', ParseIntPipe)`로 경로 파라미터를 받는다 — 예전엔 `@Query() emotionId`로 잘못 받아 경로의 `:id`가 무시되던 버그가 있었으나 [섹션 30.6](#306-그-외-발견-및-수정한-것들-요약)에서 수정. 존재하지 않는 id를 수정하면 `NotFoundException`을 던진다 — [섹션 31.2](#312-병렬-에이전트-전수-재검토에서-찾은-실사용-버그들-총-14건) 참고)
+- `DELETE /emotion/:id` - 감정 삭제 (동일하게 경로 파라미터 정상 바인딩, 존재하지 않는 id면 `NotFoundException`)
 
 #### 헬스체크 / 루트 (`AppController` prefix 없음 + `HealthController` prefix `/health`)
 - `GET /` - 루트 경로, 서버 기동 확인용 (`AppController.getHello`)
-- `GET /health` - `AppController.healthCheck()`가 등록한 헬스체크(DB `SELECT 1` 확인, uptime 포함)
-- ⚠️ **실제 코드 이슈**: `app.module.ts`의 `controllers` 배열에 `AppController`와 `HealthController`가 **둘 다** 등록되어 있는데, `AppController`는 `@Get('health')`로, `HealthController`는 `@Controller('health')` + `@Get()`으로 **동일한 경로 `GET /health`를 중복 등록**한다. NestJS가 부팅 시 라우트 충돌로 에러를 던지는지, 아니면 등록 순서상 하나가 다른 하나를 덮어쓰는지는 실행해봐야 확정 가능 — [섹션 25](#25-실제로-실행배포해봐야만-확인-가능한-부분) 참고. `HealthController` 쪽이 DB+Redis 둘 다 체크하는 더 상세한 버전이다.
+- `GET /health` - `HealthController.check()`가 등록한 헬스체크(DB `SELECT 1` + Redis `PING` 모두 확인). 예전엔 `AppController`도 `@Get('health')`로 같은 경로를 중복 등록하고 있었는데([섹션 30.6](#306-그-외-발견-및-수정한-것들-요약)에서 정리), DB만 체크하던 `AppController` 쪽 핸들러를 제거하고 DB+Redis를 모두 체크하는 `HealthController` 쪽만 남겼다 — 이 부팅 시나리오는 실제로 `npm run start:dev`를 돌려 `/health`가 200을 반환하는 것까지 확인했다([섹션 31.1](#311-실행-기반-검증에서만-드러난-버그들)).
 
 ### 4.2 WebSocket (Socket.io)
 
@@ -754,7 +753,7 @@ if (req.path === '/health' || req.path === '/' || req.path.startsWith('/api')) {
 
 두 체크를 합치면 실질적으로 제외되는 경로는 `GET /`(루트), `GET /health`, `auth/login`(로그인), `users/email`(이메일 인증 코드 발송/검증)이다. `/`는 NestJS 레벨 exclude 목록엔 없지만 미들웨어 내부 체크 덕분에 결과적으로 제외된다 — 그래서 Docker `HEALTHCHECK`(`curl -f http://localhost:3000/`)와 `docker-compose.yml`의 healthcheck가 서명 헤더 없이도 정상 통과한다.
 - `'api(/)?'` / `req.path.startsWith('/api')` 둘 다 `/api` 프리픽스를 겨냥한 것으로 보이지만, 이 프로젝트는 `main.ts`에서 `setGlobalPrefix`를 호출하지 않아 **`/api` 프리픽스 자체가 존재하지 않는다** — 즉 이 부분은 실질적으로 아무 라우트에도 매치되지 않는 죽은 코드다(추측컨대 과거 또는 예정된 API 버저닝 대비용으로 남겨둔 것으로 보임).
-- `forRoutes('*')`이므로 나머지 `/diaries`, `/emotion`, `GET/PATCH·DELETE /users`, `/auth/refresh`, `/auth/logout` 등 거의 모든 API가 HMAC 서명 미들웨어의 적용을 받는다. 이번 세션의 e2e 테스트(`test/auth-users-diaries.e2e-spec.ts`)는 `SecurityModule`을 조립하지 않은 테스트 모듈로 실행되어 이 미들웨어를 전혀 거치지 않았다 — 실제 프로덕션 요청 경로를 100% 재현한 것은 아니라는 뜻이므로 별도 caveat([섹션 25](#25-실제로-실행배포해봐야만-확인-가능한-부분))로 남긴다.
+- `forRoutes('*')`이므로 나머지 `/diaries`, `/emotion`, `GET/PATCH·DELETE /users`, `/auth/refresh`, `/auth/logout` 등 거의 모든 API가 HMAC 서명 미들웨어의 적용을 받는다. `test/auth-users-diaries.e2e-spec.ts`는 `SecurityModule`을 조립하지 않은 테스트 모듈로 실행되어 이 미들웨어를 전혀 거치지 않는다 — 실제 프로덕션 요청 경로를 100% 재현한 것은 아니라는 뜻이므로 별도 caveat로 남긴다. 이후 세션에서 `SecurityModule`을 포함한 실제 `AppModule` 전체를 부팅시켜 `/health` 등 기본 라우트는 검증했지만([섹션 31.1](#311-실행-기반-검증에서만-드러난-버그들)), HMAC 서명 헤더를 실제로 붙여 보내는 통합 시나리오까지는 검증하지 못했다 — [섹션 32.B](#b-이-환경에서는-실제로-실행해볼-수-없는-것-실제-배포서비스-환경이-있어야-확인-가능) 참고.
 
 **검증 순서**:
 1. 보안 헤더 존재 확인 (`x-signature`, `x-timestamp`, `x-nonce`)
@@ -1084,12 +1083,7 @@ AUTH_RATE_TTL=60000
 
 ### 13.1 헬스체크
 
-> **2026-07 갱신**: `GET /health`가 실제로는 **두 컨트롤러에 중복 등록**되어 있다 (`app.module.ts`의 `controllers: [AppController, HealthController]`).
-
-- `AppController.healthCheck()` (prefix 없음 + `@Get('health')`): DB `SELECT 1`만 체크, `uptime` 포함
-- `HealthController.healthCheck()` (`@Controller('health')` + `@Get()`): DB + **Redis**(`redisConnection.healthCheck()`)까지 체크, `@Optional()` 데코레이터로 두 의존성 모두 선택적 주입
-
-두 라우트가 동일한 `GET /health` 경로를 등록하므로 부팅 시 NestJS가 라우트 충돌 에러를 던지는지, 아니면 마지막에 등록된 컨트롤러가 우선하는지는 실제 실행 로그로 확인이 필요하다([섹션 25](#25-실제로-실행배포해봐야만-확인-가능한-부분)). 의도상으로는 Redis까지 체크하는 `HealthController` 쪽이 최신/의도된 버전으로 보이며, `AppController` 쪽 `@Get('health')`는 정리 대상 후보다.
+`GET /health`는 `HealthController.healthCheck()` 하나로 통일되어 있다(`@Controller('health')` + `@Get()`) — DB `SELECT 1` + **Redis**(`redisConnection.healthCheck()`)를 모두 체크하고, 두 의존성 모두 `@Optional()`로 주입해 하나가 없어도 나머지는 계속 체크한다. 예전엔 `AppController`도 `@Get('health')`로 같은 경로를 중복 등록하고 있었는데(DB만 체크하는 더 얕은 버전) [섹션 30.6](#306-그-외-발견-및-수정한-것들-요약)에서 제거했다. 실제로 `npm run start:dev`로 부팅시켜 `/health`가 200과 함께 `{status, database, redis}`를 반환하는 것까지 확인했다([섹션 31.1](#311-실행-기반-검증에서만-드러난-버그들)).
 
 **체크 항목**:
 - 서버 상태
@@ -1670,19 +1664,18 @@ const s3Uri = videoUrl.replace(/^https:\/\/([^.]+)\.s3\.[^.]+\.amazonaws\.com\/(
 
 ---
 
-## 25. 실제로 실행/배포해봐야만 확인 가능한 부분
+## 25. 실제로 실행/배포해봐야만 확인 가능한 부분 (갱신됨 — 상당수는 이후 세션에서 실제로 검증 완료)
 
-이 문서와 지금까지의 검증(유닛 테스트, 로컬 Docker로 띄운 Postgres/Redis e2e 테스트, `tsc`/`build`/`lint`)은 전부 **로컬/샌드박스 환경**에서 이루어졌다. 아래는 코드/설정을 아무리 검토해도 정적으로는 확답할 수 없고, 실제 배포 환경에서 돌려봐야만 확인되는 부분이다.
+이 섹션은 원래 "정적 리뷰로는 확답 못 하고 실행해봐야 아는 것들" 목록이었다. 이후 세션에서 실제로 로컬 Docker Postgres/Redis에 앱을 부팅시키고, 프로덕션 이미지를 빌드해서 띄우고, 마이그레이션을 실제로 실행해보는 과정을 거치면서 아래 항목 중 다수가 **실행을 통해 검증되었고, 그 과정에서 진짜 배포 불가 수준의 버그를 여러 개 발견해 고쳤다**(자세한 내용은 [섹션 31](#31-다섯-번째-하드닝-세션-실제-실행으로만-잡히는-버그와-병렬-에이전트-전수-재검토) 참고). 지금 이 시점에도 여전히 실행 환경이 있어야만 확인 가능한 항목은 [섹션 32](#32-최종-정리-진짜로-남은-일)로 옮겨서 정리했다.
 
-- **외부 API 실통합**: Google Gemini, Google Cloud Speech-to-Text, AWS Lambda(감정분석), 카카오/구글/애플 OAuth — 전부 mock으로 로직만 검증했다. 실제 API 키/자격증명으로 호출했을 때의 응답 스키마, 레이턴시, 요금 정책, rate limit 임계값은 실제 배포 후 확인이 필요하다.
-- **FFmpeg 실행 환경**: `child_process.exec`로 FFmpeg를 호출하는데, 실제 EC2/Docker 컨테이너에 FFmpeg 바이너리가 정확한 버전으로 설치되어 있는지, 대량 동시 세그먼트 처리 시 CPU/메모리 한계가 어디인지는 실제 트래픽으로만 확인 가능.
-- **GitHub Actions 배포 파이프라인 최초 1회 실행**: `docker-image.yml`을 수정했지만(이미지 재사용, heredoc 변수 치환 버그 수정 등), `DOCKER_USERNAME`/`DOCKER_PASSWORD`/`SSH_PRIVATE_KEY`/`EC2_HOST` 같은 GitHub Secrets가 실제로 유효한지, EC2 서버의 `~/soulmate` 경로에 `docker-compose.prod.yml`이 정상적으로 배치·실행되는지는 실제 push 이후에만 확인된다.
-- **프로덕션 DB 마이그레이션 적용**: 작성한 마이그레이션(다이어리 unique 제약, User version 컬럼)은 로컬 신규 컨테이너에서 `synchronize: true`로 스키마가 자동 생성된 상태로만 검증했다. 기존 데이터가 있는 실제 프로덕션 DB에 `npm run db:migrate:run`을 실행했을 때, 이미 같은 (userId, date) 조합의 중복 row가 있으면 unique 제약 추가 마이그레이션이 실패할 수 있다 — 배포 전 기존 데이터에 중복이 있는지 별도 확인이 필요하다.
-- **소켓 재연결/네트워크 불안정 시나리오**: 클라이언트가 모바일 네트워크 전환(WiFi↔LTE) 등으로 재연결할 때 세션 상태가 올바르게 복구되는지는 실제 모바일 환경 테스트가 필요 — 로컬 e2e는 단일 안정적인 연결만 검증했다.
-- **동시 다중 사용자 부하**: `MAX_CONCURRENT_SESSIONS`(50), `MAX_REQUESTS_PER_SECOND`(500) 같은 임계값이 실제 서버 스펙(CPU/메모리/대역폭)에서 적절한 값인지는 부하 테스트(k6, Artillery 등)로 검증이 필요 — 코드 리뷰로는 "로직이 맞는지"만 확인 가능하고 "그 숫자가 실제로 감당 가능한지"는 확인할 수 없다.
-- **수평 확장(멀티 인스턴스) 시 소켓 상태 공유**: 현재 세션 상태가 프로세스 메모리(`Map`/`Set`)에만 있어서, 인스턴스를 2대 이상으로 늘리면 로드밸런서가 같은 클라이언트를 다른 인스턴스로 라우팅했을 때 프레임이 조용히 드롭된다. 이건 코드 레벨에서 이미 알고 있는 한계이고, 실제로 인스턴스를 늘려서 재현/확인해본 것은 아니다(`@socket.io/redis-adapter` 도입 전).
-- **e2e 테스트가 실제 요청 경로를 100% 재현하지 않음**: `test/auth-users-diaries.e2e-spec.ts`는 `DatabaseModule + AuthModule + UsersModule + DiariesModule`만 조립한 테스트 모듈로 돌렸다. 그런데 실제 `app.module.ts`에는 `SecurityModule`이 등록되어 있고, 이 모듈의 `SecurityMiddleware`가 `auth/login`, `users/email`, `health`를 제외한 **거의 모든 라우트**에 HMAC 서명(`x-signature`/`x-timestamp`/`x-nonce`) 검증을 강제한다(자세한 내용은 [섹션 7.2](#72-보안-미들웨어)). e2e 테스트 모듈은 `SecurityModule`을 포함하지 않았기 때문에 이 미들웨어를 한 번도 거치지 않고 통과했다 — 즉 "다이어리 CRUD/유저 프로필 수정/토큰 갱신이 실제 DB에서 올바르게 동작한다"는 것은 검증됐지만, "실제 프로덕션에서 이 요청들이 HMAC 서명 없이도 통과하는지"는 검증되지 않았다(오히려 코드상으로는 서명 없이는 403이 나야 정상). 배포 전 실제 클라이언트가 이 헤더들을 정확히 어떤 라우트에 붙여서 보내는지, `SecurityModule`을 포함한 풀 스택 e2e를 별도로 돌려서 확인이 필요하다.
-- **`npm run start:dev`로 실제 부팅 자체를 아직 안 해봤다**: `CryptoService`의 DI 버그(30.3 참고)를 NestJS `TestingModule`로 격리해서 검증하긴 했지만, 이건 "해당 프로바이더 하나가 DI 그래프 안에서 조립 가능한가"만 확인한 것이지 `DatabaseModule`(실제 Postgres 연결), `BullModule`(실제 Redis 큐), `S3Connection`(실제 AWS 자격증명)까지 전부 포함한 **진짜 `AppModule` 전체가 부팅되는지는 아직 실행해보지 않았다**. 배포 전 `npm run start:dev`(또는 `docker compose up`)로 실제 부팅 로그를 반드시 확인해야 한다 — 특히 `SecurityModule`/`CryptoService`/`RedisConnection` 관련 provider 그래프가 실제 환경변수(`HMAC_SECRET_KEY`, `REDIS_HOST` 등)와 함께 문제없이 뜨는지가 핵심이다.
+**이번에 실제로 실행해서 검증하고 고친 것들** (더 이상 "미확인"이 아님):
+- `npm run start:dev`로 실제 부팅 자체를 안 해봤다는 문제 → 실제로 부팅시켜 DI 그래프 실패 2건(`VideoGateway`의 `IJwtService`, `AuthRedisService`의 생성자 시점 Redis 접근)과 dotenv 타이밍 버그 1건을 발견/수정하고, `/health` 200까지 확인했다.
+- 프로덕션 DB 마이그레이션이 신규 컨테이너에서만 검증됐다는 문제 → 실제로는 더 심각했다: 기존 마이그레이션 3개를 순서대로 실행하면 두 번째 마이그레이션이 아직 존재하지 않는 `diary` 테이블을 ALTER하려다 그 자리에서 죽는, **깨끗한 DB에서도 마이그레이션 자체가 불가능한 상태**였다. `synchronize:true`로 부팅시켜 실제 TypeORM이 만드는 DDL을 캡처하고, 그걸로 새 베이스라인 마이그레이션을 작성 → 빈 DB에 실행 → 그 위에 다시 `synchronize:true`로 부팅해 스키마 diff가 0인지 확인하는 과정을 거쳤다.
+- GitHub Actions 배포 파이프라인 → `docker/login-action`이 `DOCKER_USERNAME`/`DOCKER_PASSWORD` 시크릿 미설정으로 실패하는 걸 실제로 확인했고, `deploy` 잡은 아직 배포 대상 EC2가 없어 `vars.DEPLOY_ENABLED` 저장소 변수로 게이팅해뒀다(변수가 없거나 false면 skip, 코드 수정 없이 나중에 켤 수 있음).
+- 프로덕션 Docker 이미지가 `dist/main.js`가 아니라 `dist/src/main.js`에 빌드되어 **프로덕션 컨테이너가 무조건 즉시 크래시**하던 버그 → `tsconfig.build.json`에 `rootDir`를 명시해 근본 원인을 고치고, 실제로 이미지를 빌드해서 띄워 헬스체크와 정적 파일 서빙까지 확인했다.
+- npm 프로덕션 의존성의 critical 취약점 3개(fast-xml-parser, protobufjs, sha.js 관련) → `npm audit fix`(breaking change 없는 범위)로 0개까지 줄이고, 재설치+전체 테스트+빌드로 회귀 확인.
+
+**아직 실행 환경이 있어야만 확인 가능한 것** → [섹션 32](#32-최종-정리-진짜로-남은-일)에 최종 정리.
 
 ---
 
@@ -1866,3 +1859,79 @@ constructor(private readonly redisConnection?: RedisConnection) { ... }
 - `users.service.ts`의 `changePassword()`와 `updateUser()`가 "현재 비밀번호 검증 + 재해시" 로직을 거의 동일하게 중복 구현하고 있다 — 버그는 아니지만 리팩터링 여지로 남겨뒀다.
 - `emotion` 도메인은 소유권(userId) 개념 자체가 없는 전역 마스터 데이터라 IDOR 검증 대상이 아니지만, `@UseGuards(AuthGuard)`만 있고 role 기반 접근 제어가 없어서 인증된 사용자라면 누구나 감정 카탈로그를 생성/수정/삭제할 수 있다 — 관리자 전용 리소스라면 별도 권한 체계가 필요하다는 점을 남겨둔다.
 - `python.pipeline.ts`(`PythonPipeline`)는 여전히 `app.module.ts`의 어느 모듈에서도 실제로 연결되어 있지 않다 — 버그는 다 고쳤지만 "죽은 코드인가 미래를 위해 남겨둔 유틸인가"는 실제 서비스 오너만 답할 수 있는 질문이라 판단을 보류했다.
+
+---
+
+## 31. 다섯 번째 하드닝 세션 — 실제 실행으로만 잡히는 버그와 병렬 에이전트 전수 재검토
+
+30장까지의 작업은 대부분 "코드를 읽고 로직을 검증"하는 방식이었다. 이번 세션은 접근 자체를 바꿨다: **실제로 로컬 Docker Postgres/Redis에 앱을 부팅시키고, 진짜 마이그레이션을 실행하고, 프로덕션 이미지를 빌드해서 띄워보는** 실행 기반 검증을 먼저 한 바퀴 돌았고, 그다음 "그래도 코드에 더 남은 게 없는지" 확인하기 위해 **소스 파일 전체(약 95개 TypeScript 파일 + Python Lambda 5개)를 6개 영역으로 나눠 병렬 에이전트가 한 줄씩 다시 읽게** 하는 전수 재검토를 한 번 더 거쳤다. 두 방식은 잡아내는 버그의 종류가 서로 겹치지 않았다 — 이게 이 섹션의 핵심 교훈이다.
+
+### 31.1 실행 기반 검증에서만 드러난 버그들
+
+정적 코드 리뷰를 아무리 반복해도 안 보이고, 실제로 그 경로를 실행해야만 드러나는 버그들이었다.
+
+- **프로덕션 Docker 이미지가 부팅 자체를 못 함**: `nest build`의 산출물이 `dist/main.js`가 아니라 `dist/src/main.js`였다. 원인은 프로젝트 루트에 있는 `clear-queue.ts`(빌드 대상이 아니라 `ts-node`로 직접 실행하는 스크립트) 때문에 TypeScript가 `rootDir`를 `src/`가 아니라 프로젝트 루트로 추론해버린 것 — `tsconfig.build.json`에 `rootDir: "./src"`를 명시하고 `clear-queue.ts`를 빌드 대상에서 제외해서 근본 원인을 고쳤다(Dockerfile의 `CMD`나 `main.ts`의 정적 파일 경로 계산을 개별적으로 땜질하는 대신). 이 버그가 있는 상태로는 **어떤 방식으로 배포하든 컨테이너가 시작하자마자 죽는다** — 유닛 테스트, `tsc --noEmit`, 심지어 `docker build` 성공까지도 이걸 못 잡는다. 오직 "빌드된 이미지를 실제로 `docker run`해서 로그를 보는 것"만이 잡을 수 있는 종류의 버그였다.
+- **로컬 `npm run start:dev` 부팅 시 DI 그래프 실패 2건**: `VideoGateway`가 소켓 인증에 쓰는 `'IJwtService'` 토큰을 제공하는 `AuthModule`을 `VideoSocketModule`이 import하지 않고 있었고, `AuthRedisService`는 생성자에서 `RedisConnection.getConnection()`을 즉시 호출하다가 `RedisConnection`의 `onModuleInit()`이 아직 끝나지 않은 부팅 시점에 실패할 수 있었다(다른 곳들은 전부 메서드 호출 시점에 지연 조회하는 패턴을 쓰고 있었는데 이 파일만 예외였다).
+- **로컬 dotenv 타이밍 버그**: `postgre.config.ts`가 DB 접속 설정을 모듈 최상단 `const`로 선언해서, `require()`되는 즉시(=`ConfigModule.forRoot()`가 `.env`를 로드하기 한참 전에) `process.env`를 읽어버렸다. docker-compose 배포에서는 OS 프로세스 환경에 값이 이미 박혀 있어 우연히 문제가 없었지만, `.env` 파일에만 의존하는 로컬 개발 부팅은 DB 접속 정보가 전부 비어서 기본 포트(5432)로 연결을 시도하다 실패했다. 함수로 감싸 지연 평가하도록 수정.
+- **DB 마이그레이션이 깨끗한 DB에서도 실행 불가능**: 기존 마이그레이션 3개(`User`, `DiaryUserDateUnique`, `UserVersionColumn`) 중 첫 번째만 `users` 테이블을 만들고, `localAuth`/`socialAuth`/`diary`/`emotion` 테이블은 **어떤 마이그레이션도 만들지 않았다**. 순서대로 실행하면 두 번째 마이그레이션이 존재하지 않는 `diary` 테이블을 ALTER하려다 그 자리에서 실패한다 — `synchronize:true`인 로컬 개발에서는 늘 다 만들어졌기 때문에 지금까지 드러나지 않았을 뿐이다. 실제 운영 DB가 아직 없다는 걸 확인했으므로(하위호환을 신경 쓸 필요 없음), `synchronize:true`로 부팅시켜 TypeORM이 실제로 만드는 DDL을 캡처하고, 그걸로 단일 베이스라인 마이그레이션(`InitialSchema`)을 새로 작성해서 교체했다. 검증은 빈 DB에 마이그레이션 실행 → 그 위에 `synchronize:true`로 재부팅 → 추가 스키마 변경 쿼리가 0건인지 확인하는 방식으로 했다(처음엔 `version` 컬럼에 불필요한 `DEFAULT 1`이 섞여 들어가 있어서 diff가 하나 나왔고, 그것도 잡아서 고쳤다).
+
+### 31.2 병렬 에이전트 전수 재검토에서 찾은 실사용 버그들 (총 14건)
+
+소스 파일을 auth / users / diaries+emotion / socket-video / socket-llm+security / databases+email+lambda 6개 영역으로 나눠 각각 독립된 에이전트가 담당 파일을 전부 읽고 보고하게 했다. 아래는 실제로 확인해서 고친 것들이다.
+
+**심각도 최상 — 인증/보안 우회**
+
+- **이메일 로그인 비밀번호 검증 우회**: `auth.service.ts`의 로그인 로직이 `if (loginDto.provider === 'email' && loginDto.password)`로 비밀번호 검증 블록을 감싸고 있었다. `password`는 DTO에서 `@IsOptional()`이라, `provider: 'email'`에 `password` 필드를 아예 안 보내면 이 조건이 `false`가 되어 **비밀번호 검증 블록 전체를 건너뛰고** 바로 토큰이 발급됐다 — 이메일 주소만 알면 그 계정으로 로그인이 가능한 완전한 인증 우회였다. `provider === 'email'`이면 `password` 존재 여부와 무관하게 항상 검증 블록에 들어오도록 서비스 레이어를 고치고, DTO에도 `@ValidateIf`로 방어선을 하나 더 뒀다.
+- **`GET /users`가 비밀번호 해시를 응답에 그대로 노출**: 이 엔드포인트가 `User` 엔티티를 그대로 반환했는데, 엔티티 조회 시 항상 `localAccount`/`socialAccount` 관계를 같이 로드한다. `ClassSerializerInterceptor`나 `@Exclude()` 같은 응답 직렬화 방어가 어디에도 없어서, 응답 JSON에 bcrypt 해시(`localAccount.password`)와 소셜 로그인 식별자(`socialAccount.socialId`)가 그대로 담겨 나가고 있었다. 안전한 필드만 명시적으로 골라 담는 `UserProfileResDto`로 교체.
+- **영상 세션 하이재킹**: `handleStopVideoStream`이 "요청 userId가 인증된 사용자와 일치하는가"만 확인하고 "그 세션을 실제로 시작한 클라이언트인가"는 확인하지 않았다. 로그인한 사용자 A가 자기 진짜 userId로 다른 사용자 B의 활성 `sessionId`를 넣어 `stop-video-stream`을 보내면 B의 세션을 강제 종료시킬 수 있는 구조였다(같은 종류의 소켓 이벤트인 `audio-frame`/`video-frame`은 이미 `clientSessions` 맵으로 소유권을 확인하고 있었는데, 이 핸들러만 그 패턴을 빠뜨렸다). 동일한 소유권 검증을 추가.
+
+**심각도 높음**
+
+- **`POST /emotion`이 항상 400을 반환**: `CreateEmotionDto.emotionType`에 `@IsString()`과 `@IsEnum(숫자 enum)`이 동시에 걸려 있어서, 문자열을 보내면 `IsEnum` 실패, enum 값을 보내면 `IsString` 실패 — 어떤 입력도 두 검증을 동시에 통과할 수 없었다. `@IsString()` 제거.
+- **일기 생성 실패 시 클라이언트가 무한 대기**: `LLMService.generateFinalDiary`의 실패 경로 4곳(감정 데이터 없음, LLM 호출 실패, JSON 추출 실패, JSON 파싱 실패)이 전부 예외 없이 빈 결과만 조용히 반환하고, 소켓 emit이 성공 경로에만 있어서 실패해도 클라이언트에 아무 신호가 안 갔다. 게다가 호출부(`video.service.ts`)는 빈 결과를 구분 없이 그대로 DB에 저장해서 내용 없는 빈 일기가 남았다. 실패 경로마다 `final-diary-error` emit을 추가하고, 호출부는 `todayDiary`가 비어있으면 저장을 건너뛰도록 수정.
+- **Nonce 재전송 방지의 레이스 컨디션**: `CryptoService.validateNonce`의 Redis 경로가 `GET`으로 사용 여부를 먼저 확인하고 나중에 `SET`하는 두 단계 방식이라, 그 사이(await)에 동시에 들어온 같은 nonce 요청 두 개가 둘 다 "미사용"으로 보고 통과할 수 있었다 — 재전송 방지가 무력화되는 TOCTOU. `SET ... NX EX`로 "없을 때만 원자적으로 설정"하도록 교체.
+
+**중간 심각도**
+
+- **일기 "오늘" 행이 다른 날짜로 밀려날 수 있음**: `createDiary`가 서버가 계산한 "오늘" 범위로 찾은 행을 업데이트할 때, 클라이언트가 보낸 `date` 필드를 그대로 같이 저장했다. 클라이언트 시계 오차 등으로 실제 오늘이 아닌 `date`가 오면 방금 찾은 행의 날짜가 옮겨지고, 같은 날 재요청이 왔을 때 더는 그 행을 못 찾아 중복 행이 생기는 구조였다. 업데이트 시 `date`는 서버가 찾은 값으로 고정.
+- **세션 타임아웃 경고 타이머 누수**: 프레임을 받을 때마다 호출되는 `resetSessionTimeout`이 `-warning` 접미사가 붙은 경고용 타이머는 안 지우고 새로 만들기만 해서, 통화가 길어질수록 정리 안 된 타이머가 계속 쌓였다. 정리 지점(`forceCleanupSession`, `stopVideoStream`)도 이 키를 놓치고 있었다. 두 타이머를 항상 같이 지우는 `clearSessionTimeouts` 헬퍼로 통합.
+- **동적 버퍼 축소 시 메모리 카운터 어긋남**: 프레임 버퍼가 상한을 넘어 오래된 프레임을 `shift()`로 버릴 때, 그 프레임의 바이트 수를 세션 메모리 카운터에서 차감하지 않아서 실제 버퍼 내용과 카운터가 계속 어긋났다. 메모리 압박으로 버퍼가 줄어드는 상황(=이 분기가 더 자주 실행되는 상황)에서 더 잘 터지는 구조라, 결국 정상적인 스트림도 메모리 제한에 걸려 모든 프레임이 거부되는 오탐 DoS로 이어질 수 있었다. 버려지는 프레임만큼 카운터에서 차감하도록 수정.
+- **세그먼트 업로드 중 세션이 정리되면 Map이 되살아남**: `createAndUploadVideoSegment`가 `videoQueue.add()`를 `await`하는 동안 세션 타임아웃이 발동해 `forceCleanupSession`이 그 세션의 상태를 전부 지울 수 있는데, `await`가 끝난 뒤 무조건 `frameBuffer`/메모리 카운터에 다시 값을 써서 이미 정리된 세션의 Map 항목이 되살아났다. 이후로는 그 세션을 청소할 타이머가 더 없어 영구 잔존. `await` 이후 세션이 여전히 활성 상태인지 확인하는 가드 추가.
+- **파일 업로드 타입 오류가 500으로 응답됨**: 프로필 이미지 업로드의 Multer `fileFilter`가 잘못된 타입을 일반 `Error`로 거부하고 있어서, 전역 예외 필터가 `HttpException`으로 인식하지 못하고 명백한 클라이언트 입력 오류를 500으로 응답하고 있었다. `BadRequestException`으로 교체.
+- **정상적인 자기 프로필 이미지 재제출이 거부됨**: `profileImage`의 `@MaxLength(50)`이 실제 S3가 발급하는 URL 길이(짧은 버킷 이름이어도 100자 이상)보다 훨씬 짧아서, 서버가 만든 URL을 그대로 재전송하는 정상 요청까지 막고 있었다. 500자로 상향.
+- **존재하지 않는 감정 카탈로그 id를 수정/삭제해도 200 응답**: `EmotionService`가 `affected === 0`이어도 그냥 성공으로 처리하고 있었다(다이어리 쪽은 이미 이 케이스를 구분하고 있었는데 emotion만 빠져 있었다). `NotFoundException`을 던지도록 통일.
+
+**낮은 심각도 / 정리성**
+
+- S3 업로드 URL을 문자열로 직접 조립하는 곳들이 `AWS_REGION` 미설정 시 폴백 없이 그대로 `undefined`를 끼워 넣어 깨진 링크를 만들 수 있었다(S3 클라이언트 자체는 폴백이 있는데 URL 조립부만 없었다) — 폴백 상수를 공유하도록 통일.
+- `LlmModule`이 이미 전역으로 등록된 `EventEmitter2`를 자기 `providers`에도 등록해서, 나중에 이 모듈 안에서 `EventEmitter2`를 주입받는 코드가 추가되면 전역 이벤트 버스가 아닌 고립된 인스턴스를 받게 되는 함정이 있었다 — 제거.
+- `DB_POOL_SIZE` 환경변수가 죽은 설정이었다(TypeORM의 Postgres 드라이버가 `extra.max`를 `poolSize` 위에 덮어써서 항상 무시됨) — 혼란을 줄이기 위해 제거하고 `DB_POOL_MAX`/`DB_POOL_MIN`만 남겼다.
+- `python.pipeline.ts`가 자식 프로세스 stdin에 `'error'` 리스너 없이 `write()`를 호출해서, 자식이 stdin을 읽기 전에 죽어있으면 EPIPE가 리스너 없는 이벤트로 그대로 throw되어(전역 `uncaughtException` 핸들러가 없으므로) 서버 프로세스 전체가 죽을 수 있었다 — 리스너 추가.
+- Lambda `video_processor.py`의 `frame_interval = int(fps * FRAME_INTERVAL_SEC)`가 낮은 fps 값에서 0이 될 수 있어 `frame_count % frame_interval`이 `ZeroDivisionError`로 전체 영상 분석을 죽일 수 있었다 — `max(1, ...)`로 하한 설정.
+
+### 31.3 실행 기반 검증 vs 코드 리뷰, 둘 다 필요했던 이유
+
+이번 세션에서 실행 기반 검증(부팅, 마이그레이션, 이미지 빌드)이 잡은 버그들은 전부 "여러 파일/설정에 걸쳐 있어서 코드 하나만 보면 문제가 안 보이는" 종류였다(`tsconfig.build.json` + `Dockerfile` + `main.ts`의 조합, 3개 마이그레이션 파일 사이의 순서 의존성, 모듈 import 그래프). 반대로 병렬 코드 리뷰가 잡은 버그들(로그인 우회, 비밀번호 해시 노출, 세션 하이재킹)은 전부 **파일 하나 안의 로직 결함**이라 실행 없이 코드만 읽어도 발견 가능했지만, 동시에 "정상적으로 컴파일되고 대부분의 경로에서 정상 동작"하기 때문에 실행 기반 테스트(유닛 테스트 포함)만으로는 잡히지 않았다 — 실제로 이 버그들이 있는 상태에서도 기존 테스트 스위트는 전부 통과하고 있었다. 두 방법론이 겹치지 않는 종류의 결함을 잡아낸다는 게 이번 세션에서 가장 뚜렷하게 확인된 지점이다.
+
+---
+
+## 32. 최종 정리 — 진짜로 남은 일
+
+여러 라운드의 코드 리뷰(병렬 에이전트 2회 이상), 실제 로컬 부팅/마이그레이션/이미지 빌드 검증, 447개 유닛 테스트(커버리지 80%대), `tsc`/`eslint`/`npm audit` 통과까지 거친 뒤에도, 정직하게 남겨야 하는 항목들을 아래에 정리한다. **A는 코드로 고칠 수 있지만 제품/아키텍처 판단이 필요해 의도적으로 미룬 것들이고, B는 이 개발 환경 안에서는 원천적으로 검증이 불가능한 것들이다.**
+
+### A. 구조적으로 미뤄둔 개선 항목 (판단이 필요해서 지금 안 고친 것)
+
+- **Refresh token 회전의 레이스 컨디션**: `AuthRedisService`가 토큰 유효성을 `GET`으로 확인하고 별개의 `DEL`로 폐기하는 두 단계 구조라, 같은 refresh token으로 거의 동시에 두 번 `/auth/refresh`를 호출하면 둘 다 유효성 검사를 통과해 각각 새 토큰 쌍을 발급할 수 있다(회전 기반 도난 탐지가 무력화됨). Redis Lua 스크립트나 `WATCH`/트랜잭션으로 원자화해야 하는데, 실제 공격 난이도(정확한 타이밍의 동시 요청 필요)와 실사용 빈도를 감안하면 지금 범위에서는 우선순위를 낮게 뒀다.
+- **감정 카탈로그(`/emotion`)에 role 기반 접근 제어 없음**: 로그인만 하면 누구나 전역 감정 아이콘 카탈로그를 생성/수정/삭제할 수 있다. 이 앱 전체에 admin/user 구분 자체가 없어서, 제대로 고치려면 `User` 엔티티에 role 컬럼을 추가하고 가드를 새로 설계해야 하는 범위 확장이 필요해 미뤘다(30.7에서도 이미 언급됐던 항목).
+- **이메일 대소문자 구분으로 인한 중복 가입 가능성**: `Test@Example.com`과 `test@example.com`이 서로 다른 계정으로 등록될 수 있다. 정규화(lowercase 저장)로 고칠 수 있지만, 기존 방식으로 이미 가입한 계정이 있다면 마이그레이션 시 충돌 처리가 필요해 별도 작업으로 남겼다.
+- **`localAuth`/`socialAuth`/`emotion` 세 테이블에 감사 컬럼(`createdAt`/`updatedAt`/소프트 삭제) 없음**: 세 엔티티가 프로젝트 공통 `BaseEntity`가 아니라 TypeORM 기본 `BaseEntity`를 상속하고 있어서, 비밀번호가 언제 바뀌었는지·소셜 연동이 언제 생겼는지 이력이 전혀 안 남는다. 엔티티 변경 + 마이그레이션이 필요한 스키마 작업이라 이번 범위에서는 보류.
+- **Lambda SSRF 방어가 DNS 리바인딩에는 완전하지 않음**: `_assert_safe_url()`이 호스트명을 한 번 resolve해서 사설 IP를 차단하지만, 그 직후 `requests.get()`이 별도로 다시 resolve하기 때문에 그 사이에 DNS 응답이 바뀌면(공격자가 자기 도메인의 DNS를 조작) 검증을 우회할 수 있다. 완전히 막으려면 resolve한 IP를 실제 요청에 그대로 고정(pinning)해야 하는데, `requests` 라이브러리에서 이걸 안전하게 하려면 커스텀 어댑터가 필요해 더 큰 작업이라 미뤘다 — 현재도 스킴 제한/사설 IP 차단/리다이렉트 금지는 되어 있어 무방비 상태는 아니다.
+- **`npm audit` 잔여 취약점**: critical 3개는 breaking change 없이 고쳤지만, 남은 moderate/high(약 19개)는 `npm audit fix --force`가 필요하고 이건 `@nestjs/typeorm`/`webpack` 같은 핵심 의존성의 메이저 버전을 올린다 — 회귀 위험이 커서 별도 계획 없이 지금 밀어붙이지 않았다.
+- **LLM 호출 rate limiter의 레이스 컨디션**: `LLMService`가 마지막 호출 시각을 인스턴스 필드 하나로 관리하는데, 동시에 여러 세션이 호출하면 둘 다 같은 대기 시간을 계산해서 거의 동시에 API를 호출할 수 있다 — 실제 데이터 정합성 문제는 아니고 Gemini 429/비용 문제라 우선순위를 낮게 뒀다.
+
+### B. 이 환경에서는 실제로 실행해볼 수 없는 것 (실제 배포/서비스 환경이 있어야 확인 가능)
+
+1. **실제 키로 외부 API 호출** — Gemini, 카카오/구글/애플 OAuth, AWS S3/Lambda, Google Cloud Speech-to-Text. 지금까지의 검증은 전부 mock 기반이고, 실제 자격증명으로 호출했을 때의 응답 스키마·레이턴시·요금·rate limit은 실제 배포 후에만 확인된다.
+2. **실제 동시접속 부하 상황** — `MAX_CONCURRENT_SESSIONS`(50), `MAX_REQUESTS_PER_SECOND`(500) 같은 임계값이 실제 서버 스펙에서 버티는지는 k6/Artillery 같은 부하 테스트 도구로, 그것도 실제(또는 실제에 가까운) 인프라 위에서만 확인 가능하다.
+3. **진짜 EC2에 배포해서 도는 걸 보는 것** — CI/CD 파이프라인 자체는 구성해뒀지만(Docker Hub 로그인, `DEPLOY_ENABLED` 게이팅), 실제 배포 대상 서버가 아직 없어 end-to-end로 한 번도 돌려본 적이 없다.
+4. **실제 모바일 클라이언트와의 연동** — 소켓 프로토콜, HMAC 서명 헤더, 재연결 시나리오 전부 서버 쪽 로직/테스트로만 검증했고, 실제 클라이언트가 이 계약을 정확히 지키며 통신하는지는 클라이언트-서버 통합 테스트가 있어야 확인된다.

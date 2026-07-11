@@ -352,7 +352,28 @@ export class VideoService implements OnModuleInit, OnModuleDestroy {
     return true;
   }
 
+  // sessionId 타임아웃과 `${sessionId}-warning` 타임아웃을 항상 같이 정리하는
+  // 단일 지점. 예전엔 resetSessionTimeout/forceCleanupSession/stopVideoStream이
+  // 각자 sessionId 키만 clearTimeout하고 -warning 키는 손대지 않아서, 프레임을
+  // 받을 때마다(=resetSessionTimeout 호출마다) 이전 경고 타이머는 못 지워진 채
+  // 새 경고 타이머가 계속 쌓였다(누수). 세션이 끝난 뒤에도 -warning 항목은 Map에
+  // 영원히 남아 결국 발동해 이미 끝난 세션에 대한 경고 로그를 남기기도 했다.
+  private clearSessionTimeouts(sessionId: string): void {
+    const timeout = this.sessionTimeouts.get(sessionId);
+    if (timeout) {
+      clearTimeout(timeout);
+      this.sessionTimeouts.delete(sessionId);
+    }
+    const warningTimeout = this.sessionTimeouts.get(`${sessionId}-warning`);
+    if (warningTimeout) {
+      clearTimeout(warningTimeout);
+      this.sessionTimeouts.delete(`${sessionId}-warning`);
+    }
+  }
+
   private startSessionTimeout(sessionId: string, timeoutMs: number = this.SESSION_TIMEOUT_MS): void {
+    this.clearSessionTimeouts(sessionId);
+
     const timeout = setTimeout(() => {
       this.logger.warn(`Session timeout reached for ${sessionId}, forcing cleanup`);
       this.forceCleanupSession(sessionId);
@@ -372,14 +393,12 @@ export class VideoService implements OnModuleInit, OnModuleDestroy {
   }
 
   private resetSessionTimeout(sessionId: string): void {
-    const existingTimeout = this.sessionTimeouts.get(sessionId);
-    if (existingTimeout) {
-      clearTimeout(existingTimeout);
-    }
     const metadata = this.activeStreams.get(sessionId);
     const maxDuration = metadata?.maxDuration;
     const timeoutMs =
       maxDuration && maxDuration > 0 ? Math.min(maxDuration, this.SESSION_TIMEOUT_MS) : this.SESSION_TIMEOUT_MS;
+    // startSessionTimeout이 내부적으로 clearSessionTimeouts를 먼저 호출하므로
+    // 여기서 별도로 지울 필요가 없다.
     this.startSessionTimeout(sessionId, timeoutMs);
   }
 
@@ -393,11 +412,7 @@ export class VideoService implements OnModuleInit, OnModuleDestroy {
         this.videoSegmentIntervals.delete(sessionId);
       }
 
-      const timeout = this.sessionTimeouts.get(sessionId);
-      if (timeout) {
-        clearTimeout(timeout);
-        this.sessionTimeouts.delete(sessionId);
-      }
+      this.clearSessionTimeouts(sessionId);
 
       const rateLimitReset = this.sessionRequestResetInterval.get(sessionId);
       if (rateLimitReset) {
@@ -542,6 +557,16 @@ export class VideoService implements OnModuleInit, OnModuleDestroy {
         removeOnFail: 50,
       });
 
+      // videoQueue.add()를 await하는 동안 세션 타임아웃 등 독립적인 타이머가
+      // 발동해 forceCleanupSession이 이 세션의 frameBuffer/sessionMemoryUsage/
+      // sessionNetworkLatency 항목을 전부 지워버릴 수 있다. 그 상태에서 아래
+      // .set() 호출들을 무조건 실행하면 이미 정리된 세션의 Map 항목이 되살아나고,
+      // 그 뒤로는 그 세션을 청소할 타이머가 더 이상 없어 영구적으로 남는다.
+      if (!this.activeStreams.has(sessionId)) {
+        this.logger.warn(`세그먼트 업로드 완료 시점에 세션 ${sessionId}이 이미 정리되어 있어 버퍼/메모리 상태 갱신을 건너뜁니다.`);
+        return;
+      }
+
       const remainingFrames = frames.filter(frame => frame.timestamp > endTimestamp);
       this.frameBuffer.set(sessionId, remainingFrames);
 
@@ -658,7 +683,15 @@ export class VideoService implements OnModuleInit, OnModuleDestroy {
     // 동적 버퍼 크기 조절 - 메모리 사용량 기반
     const maxBufferSize = this.calculateDynamicBufferSize(frames.length);
     if (frames.length > maxBufferSize) {
-      frames.shift();
+      // shift로 버려지는 프레임의 바이트 수를 sessionMemoryUsage에서 차감하지
+      // 않으면, 실제로는 버퍼에 없는 프레임의 메모리가 계속 카운트에 남아 있다가
+      // (세그먼트로 flush될 때만 차감됨) 언젠가 MAX_SESSION_MEMORY_MB를 넘겨
+      // 이후 모든 프레임을 조용히 거부하는 오탐 DoS가 됐다. 특히 메모리 압박으로
+      // 버퍼가 줄어들 때(=이 분기가 더 자주 실행될 때) 더 잘 터지는 구조였다.
+      const dropped = frames.shift();
+      if (dropped) {
+        this.releaseSessionMemoryUsage(sessionId, dropped.frameBuffer.length);
+      }
     }
     this.frameBuffer.set(sessionId, frames);
 
@@ -895,11 +928,7 @@ export class VideoService implements OnModuleInit, OnModuleDestroy {
       this.videoSegmentIntervals.delete(sessionId);
     }
 
-    const sessionTimeout = this.sessionTimeouts.get(sessionId);
-    if (sessionTimeout) {
-      clearTimeout(sessionTimeout);
-      this.sessionTimeouts.delete(sessionId);
-    }
+    this.clearSessionTimeouts(sessionId);
 
     const rateLimitReset = this.sessionRequestResetInterval.get(sessionId);
     if (rateLimitReset) {
@@ -1245,6 +1274,16 @@ export class VideoService implements OnModuleInit, OnModuleDestroy {
       this.logger.debug(`[VideoService] Processed Emotion Data: ${JSON.stringify(processedEmotionData)}`);
 
       // 4. DB에 저장 (Create or Update)
+      // generateFinalDiary는 LLM 호출/파싱 실패 시에도 예외를 던지지 않고
+      // todayDiary가 빈 문자열인 결과를 조용히 반환한다(클라이언트에는 별도로
+      // final-diary-error가 emit됨) — 그걸 구분 없이 그대로 저장하면 내용이 아예
+      // 없는 빈 일기가 DB에 남는다. 실패로 판단되면 저장을 건너뛴다.
+      if (!finalDiary.todayDiary) {
+        this.logger.warn(
+          `[VideoService] 일기 생성이 실패해 빈 결과가 반환되어 DB 저장을 건너뜁니다. (Session: ${sessionId})`,
+        );
+        return finalDiary;
+      }
       try {
         const createDiaryDto = {
           todayDiary: finalDiary.todayDiary,

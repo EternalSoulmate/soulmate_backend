@@ -19,7 +19,10 @@ def process_video(local_video_path: str, processor: EmotionInferenceProcessor) -
         raise RuntimeError(f"Failed to open video file: {local_video_path}")
 
     fps = cap.get(cv2.CAP_PROP_FPS) or 30
-    frame_interval = int(fps * config.FRAME_INTERVAL_SEC)
+    # fps가 0은 아니지만 낮은 값(컨테이너 메타데이터 이슈 등)이면
+    # int(fps * FRAME_INTERVAL_SEC)가 0이 될 수 있고, 그러면 아래
+    # frame_count % frame_interval에서 ZeroDivisionError로 전체 분석이 죽는다.
+    frame_interval = max(1, int(fps * config.FRAME_INTERVAL_SEC))
     frame_count = 0
 
     frame_results: List[FrameResult] = []

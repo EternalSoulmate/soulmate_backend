@@ -35,13 +35,47 @@ describe('UsersController', () => {
   });
 
   describe('findOne (only the authenticated user, never :id path param)', () => {
-    it('returns the authenticated user by id', async () => {
-      mockUsersService.findUserById.mockResolvedValue({ id: 'user-1' });
+    it('returns only whitelisted profile fields', async () => {
+      mockUsersService.findUserById.mockResolvedValue({
+        id: 'user-1',
+        email: 'a@a.com',
+        name: 'A',
+        profileImage: 'https://img.example.com/a.png',
+        isVerified: true,
+      });
 
       const result = await controller.findOne('user-1');
 
-      expect(result).toEqual({ id: 'user-1' });
+      expect(result).toEqual({
+        id: 'user-1',
+        email: 'a@a.com',
+        name: 'A',
+        profileImage: 'https://img.example.com/a.png',
+        isVerified: true,
+      });
       expect(mockUsersService.findUserById).toHaveBeenCalledWith('user-1');
+    });
+
+    // 회귀 테스트: findUserById가 로드하는 localAccount 관계에 비밀번호 bcrypt 해시가,
+    // socialAccount 관계에 socialId가 들어있는데, 엔티티를 그대로 반환하면 그게
+    // 응답 JSON에 그대로 노출되는 버그가 있었다. 응답에 절대 들어가면 안 된다.
+    it('never leaks localAccount/socialAccount fields (password hash, socialId) even if present on the entity', async () => {
+      mockUsersService.findUserById.mockResolvedValue({
+        id: 'user-1',
+        email: 'a@a.com',
+        name: 'A',
+        profileImage: null,
+        isVerified: true,
+        localAccount: { id: 1, password: '$2a$10$superSecretBcryptHash', userId: 'user-1' },
+        socialAccount: { id: 1, socialId: 'kakao-12345', provider: 'kakao', userId: 'user-1' },
+      });
+
+      const result = await controller.findOne('user-1');
+
+      expect(result).not.toHaveProperty('localAccount');
+      expect(result).not.toHaveProperty('socialAccount');
+      expect(JSON.stringify(result)).not.toContain('superSecretBcryptHash');
+      expect(JSON.stringify(result)).not.toContain('kakao-12345');
     });
 
     it('throws NotFoundException when the user is missing', async () => {

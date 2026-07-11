@@ -81,8 +81,17 @@ export class AuthService implements IAuthService {
       throw new UserNotFoundException();
     }
 
-    // 이메일 로그인인 경우 비밀번호 검증
-    if (loginDto.provider === 'email' && loginDto.password) {
+    // 이메일 로그인인 경우 비밀번호 검증. password가 `@IsOptional()`인 DTO라
+    // `&& loginDto.password`로 truthy 체크만 하면 password를 아예 안 보낸 요청은
+    // 이 블록 전체를 건너뛰어 검증 없이 토큰이 발급되는 인증 우회가 있었다
+    // (이메일만 알면 그 계정으로 로그인 가능했음). provider가 email이면 password
+    // 존재 여부와 무관하게 항상 이 블록에 들어오도록 고쳤다.
+    if (loginDto.provider === 'email') {
+      if (!loginDto.password) {
+        await this.recordFailedLoginAttempt(email);
+        this.logger.warn(`Login failed: No password provided for ${email}`);
+        throw new InvalidPasswordException();
+      }
       if (!user.localAccount || !user.localAccount.password) {
         await this.recordFailedLoginAttempt(email);
         this.logger.warn(`Login failed: No local account found for ${email}`);

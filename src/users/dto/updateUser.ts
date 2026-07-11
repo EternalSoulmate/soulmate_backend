@@ -42,10 +42,14 @@ export class UpdateUserReqDto {
   })
     name?: string;
 
+  // 실제 이미지 URL은 S3Connection.saveUserImage가 만드는
+  // `https://{bucket}.s3.{region}.amazonaws.com/users/{timestamp}-{uuid}.{ext}`
+  // 형태라 짧은 버킷 이름이어도 100자를 훌쩍 넘는다. 50자 제한이면 서버가 발급한
+  // 자기 프로필 이미지 URL을 그대로 재전송하는 정상 요청까지 거부됐다.
   @IsOptional()
   @IsString()
   @IsUrl({}, { message: '올바른 이미지 주소여야 합니다.' })
-  @MaxLength(50, { message: '이미지 주소는 50자 이하만 허용됩니다.' })
+  @MaxLength(500, { message: '이미지 주소는 500자 이하만 허용됩니다.' })
   @Transform(({ value }) => {
     if (value === null || value === undefined || value === '') {
       return 'https://defaultImage.png';
@@ -64,6 +68,26 @@ export class UpdatedUserDto {
 
   @ApiProperty({ example: 'https://defaultImage.png' })
     profileImage!: string;
+}
+
+// GET /users가 User 엔티티를 그대로 반환하면 findUserById가 항상 로드하는
+// localAccount 관계(비밀번호 bcrypt 해시 포함)와 socialAccount의 socialId가
+// 그대로 JSON 응답에 노출된다. 안전한 필드만 명시적으로 선택하는 응답 DTO로 감싼다.
+export class UserProfileResDto {
+  @ApiProperty({ example: 'user-id-123' })
+    id!: string;
+
+  @ApiProperty({ example: 'user@example.com' })
+    email!: string;
+
+  @ApiProperty({ example: '홍길동' })
+    name!: string;
+
+  @ApiProperty({ example: 'https://defaultImage.png', nullable: true })
+    profileImage!: string | null;
+
+  @ApiProperty({ example: true })
+    isVerified!: boolean;
 }
 
 export class UpdateUserResDto extends BaseResDto<UpdatedUserDto> {

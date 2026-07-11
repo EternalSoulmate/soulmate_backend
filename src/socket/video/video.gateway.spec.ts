@@ -155,12 +155,26 @@ describe('VideoGateway', () => {
 
     it('stops the stream, leaves the room, and clears the client session on success', async () => {
       const client = buildClient({ user: { id: 'user-1', type: 'access' } });
+      mockVideoService.startVideoStream.mockResolvedValue({ sessionId: 's1' });
+      await gateway.handleStartVideoStream({ sessionId: 's1', userId: 'user-1' } as never, client);
       mockVideoService.stopVideoStream.mockResolvedValue(undefined);
 
       await gateway.handleStopVideoStream({ sessionId: 's1', userId: 'user-1' } as never, client);
 
       expect((client as any).leave).toHaveBeenCalledWith('s1');
       expect((client as any).emit).toHaveBeenCalledWith('video-stream-stopped', expect.objectContaining({ status: VideoStreamStatus.STOPPED }));
+    });
+
+    // 회귀 테스트: userId 스푸핑 체크만으로는 "본인이 시작한 세션인지"를 확인하지
+    // 못해서, 로그인한 아무 사용자나 자기 진짜 userId로 남의 활성 sessionId를 넣어
+    // stop-video-stream을 보내면 그 세션을 강제 종료시킬 수 있었다(세션 하이재킹).
+    it('rejects stopping a session the client never started, even with a matching userId', async () => {
+      const client = buildClient({ user: { id: 'user-1', type: 'access' } });
+
+      await gateway.handleStopVideoStream({ sessionId: 'victim-session', userId: 'user-1' } as never, client);
+
+      expect(mockVideoService.stopVideoStream).not.toHaveBeenCalled();
+      expect((client as any).emit).toHaveBeenCalledWith('video-stream-error', expect.objectContaining({ error: expect.stringContaining('권한') }));
     });
   });
 

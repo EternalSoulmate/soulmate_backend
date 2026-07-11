@@ -118,9 +118,10 @@ describe('DiariesService', () => {
     } as CreateDiaryDto;
 
     it('falls back to updating today\'s diary when a concurrent request already created it', async () => {
+      const existingDate = new Date('2026-07-09'); // 서버가 실제로 찾은 "오늘" 행의 date (dto.date와 다름)
       mockDiariesRepository.findTodaysDiary
         .mockResolvedValueOnce(null) // 최초 조회: 아직 없음
-        .mockResolvedValueOnce({ id: 42, userId: 'user-1' }); // 재조회: 동시 요청이 먼저 만듦
+        .mockResolvedValueOnce({ id: 42, userId: 'user-1', date: existingDate }); // 재조회: 동시 요청이 먼저 만듦
 
       const uniqueViolation = Object.assign(new Error('duplicate key'), { code: '23505' });
       mockDiariesRepository.createDiary.mockRejectedValue(uniqueViolation);
@@ -129,7 +130,12 @@ describe('DiariesService', () => {
       const result = await diariesService.createDiary('user-1', dto);
 
       expect(result.id).toBe(42);
-      expect(mockDiariesRepository.updateDiaryContent).toHaveBeenCalledWith(42, dto);
+      // 회귀 테스트: dto.date(클라이언트가 보낸 값)가 아니라 서버가 실제로 찾은
+      // 행의 date로 고정되어야 한다 — 아니면 "오늘의 일기" 행이 다른 날짜로 밀려난다.
+      expect(mockDiariesRepository.updateDiaryContent).toHaveBeenCalledWith(
+        42,
+        expect.objectContaining({ date: existingDate }),
+      );
     });
 
     it('rethrows non-conflict errors from createDiary', async () => {
@@ -142,14 +148,33 @@ describe('DiariesService', () => {
     });
 
     it('updates the existing diary in place when one already exists for today', async () => {
-      mockDiariesRepository.findTodaysDiary.mockResolvedValue({ id: 7, userId: 'user-1' });
+      const existingDate = new Date('2026-07-09');
+      mockDiariesRepository.findTodaysDiary.mockResolvedValue({ id: 7, userId: 'user-1', date: existingDate });
       mockDiariesRepository.updateDiaryContent.mockResolvedValue({ affected: 1 });
 
       const result = await diariesService.createDiary('user-1', dto);
 
       expect(result.id).toBe(7);
       expect(mockDiariesRepository.createDiary).not.toHaveBeenCalled();
-      expect(mockDiariesRepository.updateDiaryContent).toHaveBeenCalledWith(7, dto);
+      expect(mockDiariesRepository.updateDiaryContent).toHaveBeenCalledWith(
+        7,
+        expect.objectContaining({ date: existingDate }),
+      );
+    });
+
+    // 회귀 테스트: 클라이언트가 오늘이 아닌 date를 보내도(시계 오차 등) 서버가
+    // 찾은 "오늘의 일기" 행의 date는 절대 덮어써지면 안 된다.
+    it('never lets the client-supplied date overwrite the located row\'s date', async () => {
+      const serverFoundDate = new Date('2026-07-10');
+      const clientSuppliedDate = new Date('2026-07-05'); // dto와 다른, 신뢰할 수 없는 값
+      mockDiariesRepository.findTodaysDiary.mockResolvedValue({ id: 7, userId: 'user-1', date: serverFoundDate });
+      mockDiariesRepository.updateDiaryContent.mockResolvedValue({ affected: 1 });
+
+      await diariesService.createDiary('user-1', { ...dto, date: clientSuppliedDate });
+
+      const [, updatePayload] = mockDiariesRepository.updateDiaryContent.mock.calls[0];
+      expect(updatePayload.date).toBe(serverFoundDate);
+      expect(updatePayload.date).not.toBe(clientSuppliedDate);
     });
   });
 

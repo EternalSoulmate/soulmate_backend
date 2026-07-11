@@ -1,6 +1,6 @@
 import { Injectable, Logger, Inject } from '@nestjs/common';
 import { PutObjectCommand, S3Client, ListObjectsV2Command, DeleteObjectsCommand } from '@aws-sdk/client-s3';
-import { S3Connection } from './s3Connect';
+import { S3Connection, DEFAULT_AWS_REGION } from './s3Connect';
 
 @Injectable()
 export class VideoS3Service {
@@ -54,7 +54,7 @@ export class VideoS3Service {
 
       await this.s3Client.send(command);
 
-      const videoUrl = `https://${this.bucketName}.s3.${process.env.AWS_REGION}.amazonaws.com/${key}`;
+      const videoUrl = `https://${this.bucketName}.s3.${process.env.AWS_REGION || DEFAULT_AWS_REGION}.amazonaws.com/${key}`;
       
       this.logger.debug(`영상 세그먼트 업로드 성공: ${fileName} -> ${videoUrl}`);
       return videoUrl;
@@ -92,7 +92,7 @@ export class VideoS3Service {
 
       await this.s3Client.send(command);
 
-      const frameUrl = `https://${this.bucketName}.s3.${process.env.AWS_REGION}.amazonaws.com/${key}`;
+      const frameUrl = `https://${this.bucketName}.s3.${process.env.AWS_REGION || DEFAULT_AWS_REGION}.amazonaws.com/${key}`;
       
       this.logger.debug(`AI 분석용 프레임 업로드 성공: ${frameId} -> ${frameUrl}`);
       return frameUrl;

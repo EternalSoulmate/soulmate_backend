@@ -103,12 +103,15 @@ export class CryptoService {
     if (this.redisConnection) {
       try {
         const redis = this.redisConnection.getConnection();
-        const isUsed = await redis.get(`nonce:${nonce}`);
-        if (isUsed) {
+        // GET으로 먼저 확인하고 나중에 SET하면 그 사이(await)에 동시에 들어온
+        // 같은 nonce 요청 두 개가 둘 다 "아직 안 씀"으로 보고 통과해버리는
+        // TOCTOU 레이스가 있었다 — 재전송 방지가 무력화됨. SET ... NX EX로
+        // "없을 때만 원자적으로 설정"해서 이 창을 없앤다.
+        const result = await redis.set(`nonce:${nonce}`, '1', 'EX', this.NONCE_TTL / 1000, 'NX');
+        if (result === null) {
           this.logger.warn(`Duplicate nonce detected (Redis): ${nonce}`);
           return false;
         }
-        await redis.set(`nonce:${nonce}`, '1', 'EX', this.NONCE_TTL / 1000);
         return true;
       } catch (redisError) {
         this.logger.warn('Redis nonce check failed, falling back to in-memory:', redisError);

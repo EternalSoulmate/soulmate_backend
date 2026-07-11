@@ -8,12 +8,15 @@ function createFakeProcess() {
   const proc = new EventEmitter() as EventEmitter & {
     stdout: EventEmitter;
     stderr: EventEmitter;
-    stdin: { write: jest.Mock; end: jest.Mock };
+    stdin: EventEmitter & { write: jest.Mock; end: jest.Mock };
     kill: jest.Mock;
   };
   proc.stdout = new EventEmitter();
   proc.stderr = new EventEmitter();
-  proc.stdin = { write: jest.fn(), end: jest.fn() };
+  const stdin = new EventEmitter() as EventEmitter & { write: jest.Mock; end: jest.Mock };
+  stdin.write = jest.fn();
+  stdin.end = jest.fn();
+  proc.stdin = stdin;
   proc.kill = jest.fn();
   return proc;
 }
@@ -112,5 +115,19 @@ describe('PythonPipeline', () => {
     fakeProcess.emit('error', new Error('spawn python3 ENOENT'));
 
     await expect(resultPromise).rejects.toThrow('spawn python3 ENOENT');
+  });
+
+  // 회귀 테스트: stdin에 'error' 리스너가 없으면, 자식 프로세스가 stdin을 읽기
+  // 전에 죽어있을 때 write()가 내는 EPIPE가 리스너 없는 EventEmitter error
+  // 이벤트로 그대로 throw되어 서버 프로세스 전체가 죽을 수 있었다.
+  it('rejects (rather than crashing the process) when writing to stdin fails', async () => {
+    const fakeProcess = createFakeProcess();
+    mockedSpawn.mockReturnValue(fakeProcess as never);
+
+    const resultPromise = pipeline.executePython('script.py', [], { foo: 'bar' });
+    fakeProcess.stdin.emit('error', new Error('EPIPE'));
+
+    await expect(resultPromise).rejects.toThrow('EPIPE');
+    expect(fakeProcess.kill).toHaveBeenCalledWith('SIGKILL');
   });
 });

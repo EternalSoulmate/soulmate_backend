@@ -151,6 +151,27 @@ describe('VideoService (core logic)', () => {
       );
       expect((service as any).segmentUploadInFlight.has(sessionId)).toBe(false);
     });
+
+    // 회귀 테스트: videoQueue.add()를 await하는 동안 세션이 forceCleanupSession으로
+    // 이미 정리됐다면, 그 뒤의 frameBuffer/sessionMemoryUsage 갱신을 건너뛰어야
+    // 한다. 안 그러면 이미 지워진 세션의 Map 항목이 되살아나서 영구히 남는다.
+    it('skips buffer/memory write-back when the session was force-cleaned-up while the queue add was in flight', async () => {
+      const sessionId = 'session-3';
+      (service as any).frameBuffer.set(sessionId, [
+        { timestamp: 1, frameBuffer: Buffer.from('a'), metadata: { sequenceNumber: 0 } },
+      ]);
+      // activeStreams에 없는 상태 = 이미 forceCleanupSession으로 정리된 세션을 흉내낸다
+      mockQueue.add.mockImplementationOnce(async () => {
+        (service as any).frameBuffer.delete(sessionId);
+        return undefined;
+      });
+
+      await (service as any).createAndUploadVideoSegment(sessionId);
+
+      expect(mockQueue.add).toHaveBeenCalled();
+      // 되살아나면 안 된다 — 여전히 정리된(=없는) 상태 그대로여야 한다
+      expect((service as any).frameBuffer.has(sessionId)).toBe(false);
+    });
   });
 
   describe('createAndUploadVideoSegment — Buffer serialization for Bull/Redis', () => {
@@ -400,6 +421,25 @@ describe('VideoService (core logic)', () => {
       expect((service as any).frameBuffer.get('s1')).toHaveLength(1);
       expect((service as any).sessionMemoryUsage.get('s1')).toBeGreaterThan(0);
     });
+
+    // 회귀 테스트: 동적 버퍼 크기를 넘겨 오래된 프레임이 shift()로 버려질 때,
+    // 그 프레임의 바이트 수를 sessionMemoryUsage에서 차감하지 않아 메모리
+    // 카운터가 실제 버퍼 내용과 계속 어긋나며 늘어나기만 하던 버그가 있었다.
+    it('releases memory accounting for frames dropped by the dynamic buffer cap', async () => {
+      (service as any).frameBuffer.set('s1', []);
+      jest.spyOn(service as any, 'calculateDynamicBufferSize').mockReturnValue(1);
+
+      await service.processVideoFrame(baseDto as never);
+      const usageAfterFirst = (service as any).sessionMemoryUsage.get('s1');
+
+      await service.processVideoFrame({ ...baseDto, frameId: 'f2', sequenceNumber: 1 } as never);
+      const usageAfterSecond = (service as any).sessionMemoryUsage.get('s1');
+
+      // 버퍼 상한이 1이라 두 번째 프레임이 들어오면 첫 번째 프레임이 shift로
+      // 버려진다 — 두 프레임 크기가 같으므로 usage는 늘지 않고 그대로여야 한다.
+      expect((service as any).frameBuffer.get('s1')).toHaveLength(1);
+      expect(usageAfterSecond).toBeCloseTo(usageAfterFirst, 10);
+    });
   });
 
   describe('generateAndSaveFinalDiary', () => {
@@ -496,6 +536,20 @@ describe('VideoService (core logic)', () => {
       await expect(service.generateAndSaveFinalDiary('s1', 'user-1')).rejects.toThrow('llm down');
       expect(mockDiariesService.createDiary).not.toHaveBeenCalled();
     });
+
+    // 회귀 테스트: generateFinalDiary가 LLM 실패를 예외 없이 삼키고 빈 todayDiary를
+    // 반환하는 경우(별도로 llm.service.ts에서 final-diary-error가 emit됨), 그걸
+    // 구분 없이 그대로 저장하면 내용이 아예 없는 빈 일기가 DB에 남는 버그가 있었다.
+    it('skips persisting to the DB when the LLM returned an empty diary (generation actually failed)', async () => {
+      mockLlmService.generateFinalDiary.mockResolvedValue({
+        ...baseFinalDiary,
+        todayDiary: '',
+      });
+
+      await service.generateAndSaveFinalDiary('s1', 'user-1');
+
+      expect(mockDiariesService.createDiary).not.toHaveBeenCalled();
+    });
   });
 
   describe('generateRealtimeDiaryFromEmotion', () => {
@@ -532,6 +586,38 @@ describe('VideoService (core logic)', () => {
   });
 
   describe('session lifecycle helpers', () => {
+    // 회귀 테스트: resetSessionTimeout/forceCleanupSession/stopVideoStream이
+    // sessionId 타이머만 지우고 `${sessionId}-warning` 타이머는 안 지워서, 프레임을
+    // 받을 때마다 경고 타이머가 계속 쌓이는 누수가 있었다. clearSessionTimeouts로
+    // 통합한 뒤 두 키 다 항상 같이 지워지는지 확인한다.
+    it('startSessionTimeout replaces the previous warning timer instead of leaking it (resetSessionTimeout regression)', () => {
+      const sessionId = 's1';
+      (service as any).activeStreams.set(sessionId, { sessionId });
+
+      (service as any).startSessionTimeout(sessionId, 10 * 60 * 1000); // 5분 초과라 warning 타이머도 생김
+      const firstWarningTimer = (service as any).sessionTimeouts.get(`${sessionId}-warning`);
+      expect(firstWarningTimer).toBeDefined();
+
+      (service as any).resetSessionTimeout(sessionId);
+      const secondWarningTimer = (service as any).sessionTimeouts.get(`${sessionId}-warning`);
+
+      // 새 타이머로 교체되어야 하고, Map에는 sessionId/warning 각각 최대 하나씩만 있어야 한다
+      expect(secondWarningTimer).toBeDefined();
+      expect(secondWarningTimer).not.toBe(firstWarningTimer);
+    });
+
+    it('forceCleanupSession removes both the sessionId timeout and its warning timeout', async () => {
+      const sessionId = 's1';
+      (service as any).activeStreams.set(sessionId, { sessionId });
+      (service as any).startSessionTimeout(sessionId, 10 * 60 * 1000);
+      expect((service as any).sessionTimeouts.has(`${sessionId}-warning`)).toBe(true);
+
+      await (service as any).forceCleanupSession(sessionId);
+
+      expect((service as any).sessionTimeouts.has(sessionId)).toBe(false);
+      expect((service as any).sessionTimeouts.has(`${sessionId}-warning`)).toBe(false);
+    });
+
     it('forceCleanupSession clears all per-session timers/maps and triggers queue processing', async () => {
       const sessionId = 's1';
       (service as any).activeStreams.set(sessionId, { sessionId });

@@ -300,6 +300,19 @@ export class VideoGateway implements OnGatewayConnection, OnGatewayDisconnect, O
         return;
       }
 
+      // userId 스푸핑 체크만으로는 부족하다 — "본인이 시작한 세션인지"는 확인하지
+      // 않아서, 로그인한 아무 사용자나 자기 userId로 남의 활성 sessionId를 넣어
+      // stop-video-stream을 보내면 그 세션을 강제 종료시킬 수 있었다(세션 하이재킹/DoS).
+      // audio-frame/video-frame과 동일하게 clientSessions로 실제 소유권을 확인한다.
+      if (this.clientSessions.get(client.id) !== stopStreamDto.sessionId) {
+        this.logger.warn(`세션 소유권 없는 stop-video-stream 시도: client=${client.id}, sessionId=${stopStreamDto.sessionId}`);
+        client.emit('video-stream-error', {
+          sessionId: stopStreamDto.sessionId,
+          error: '해당 세션에 대한 권한이 없습니다.',
+        });
+        return;
+      }
+
       await this.videoService.stopVideoStream(stopStreamDto);
       this.clientSessions.delete(client.id);
 

@@ -115,6 +115,27 @@ describe('AuthService', () => {
       );
     });
 
+    // 회귀 테스트: password 필드를 아예 안 보내면(옵셔널 DTO 필드) 서비스의
+    // `provider === 'email' && loginDto.password` truthy 체크가 false가 되어
+    // 비밀번호 검증 블록 전체를 건너뛰고 그냥 토큰을 발급해주던 인증 우회 버그가 있었다.
+    it('rejects an email-provider login with no password instead of skipping verification', async () => {
+      mockRedis.get.mockResolvedValue(null);
+      mockAuthRepository.findUserbyEmail.mockResolvedValue({
+        id: 'user-1',
+        email: 'victim@example.com',
+        isVerified: true,
+        localAccount: { password: 'some-hash' },
+      });
+
+      await expect(
+        authService.login({
+          provider: 'email',
+          email: 'victim@example.com',
+        } as never),
+      ).rejects.toThrow(InvalidPasswordException);
+      expect(mockJwtService.getJwtToken).not.toHaveBeenCalled();
+    });
+
     it('rejects login when the local account has no password set', async () => {
       mockRedis.get.mockResolvedValue(null);
       mockAuthRepository.findUserbyEmail.mockResolvedValue({
