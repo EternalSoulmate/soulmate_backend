@@ -52,6 +52,18 @@ describe('EmailService', () => {
       expect(mockTransporter.verify).toHaveBeenCalled();
     });
 
+    it('defaults the transporter service to gmail when SERVICE is not configured', async () => {
+      mockConfigService.get.mockReturnValue({ USER: 'user@gmail.com', PASS: 'app-password' });
+      const freshService = new EmailService(mockConfigService as never);
+      mockTransporter.verify.mockResolvedValue(true);
+
+      await freshService.onModuleInit();
+
+      expect(mockedNodemailer.createTransport).toHaveBeenCalledWith(
+        expect.objectContaining({ service: 'gmail' }),
+      );
+    });
+
     it('does NOT throw when transporter.verify() fails — server must keep booting', async () => {
       mockTransporter.verify.mockRejectedValue(new Error('ECONNREFUSED'));
 
@@ -90,6 +102,12 @@ describe('EmailService', () => {
       mockTransporter.sendMail.mockRejectedValue(new Error('SMTP error'));
 
       await expect(service.sendEmail('to@example.com', 'subject', 'hello', 'text')).rejects.toThrow('SMTP error');
+    });
+
+    it('re-throws and logs a non-Error rejection from sendMail', async () => {
+      mockTransporter.sendMail.mockRejectedValue('a plain string failure');
+
+      await expect(service.sendEmail('to@example.com', 'subject', 'hello', 'text')).rejects.toBe('a plain string failure');
     });
 
     it('lazily initializes the transporter if sendEmail is called before onModuleInit', async () => {

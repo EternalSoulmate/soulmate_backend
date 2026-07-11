@@ -2,7 +2,7 @@ import { applyDecorators, Type } from '@nestjs/common';
 import { ApiBody, ApiOperation, ApiResponse, ApiTags, ApiUnauthorizedResponse, ApiBearerAuth, ApiParam, ApiQuery } from '@nestjs/swagger';
 import { LoginDto, TokenInfo } from '../dto/login.dto';
 import { RefreshTokenDto } from '../dto/refresh.dto';
-import { ErrorResponseDto } from '../dto/common.dto';
+import { ErrorResponseDto, SocialCallbackResponseDto, LogoutResponseDto } from '../dto/common.dto';
 
 const apiResponses = {
   success: (type: Type<unknown>, description = '성공') => 
@@ -47,7 +47,7 @@ export const authSwagger = {
       type: String,
       required: true,
     }),
-    apiResponses.success(Object, '소셜 로그인 인증 코드 반환 성공'),
+    apiResponses.success(SocialCallbackResponseDto, '소셜 로그인 인증 코드 반환 성공'),
   ),
 
   refresh: () => applyDecorators(
@@ -67,6 +67,6 @@ export const authSwagger = {
     }),
     ApiBody({ type: RefreshTokenDto }),
     authSwagger.protected(),
-    apiResponses.success(Object, '로그아웃 성공'),
+    apiResponses.success(LogoutResponseDto, '로그아웃 성공'),
   ),
 };

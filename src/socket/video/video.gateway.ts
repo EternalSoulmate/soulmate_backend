@@ -33,7 +33,7 @@ interface VideoSocketData {
 }
 type VideoSocket = Socket<DefaultEventsMap, DefaultEventsMap, DefaultEventsMap, VideoSocketData>;
 
-function formatValidationErrors(errors: ValidationError[]): string {
+export function formatValidationErrors(errors: ValidationError[]): string {
   return errors
     .map((err) => Object.values(err.constraints ?? {}).join(', '))
     .filter(Boolean)

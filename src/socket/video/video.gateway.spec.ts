@@ -1,7 +1,8 @@
-import { VideoGateway } from './video.gateway';
+import { VideoGateway, formatValidationErrors } from './video.gateway';
 import { VideoService } from './video.service';
 import { IJwtService } from '../../auth/service/auth.service.interface';
 import { VideoStreamStatus } from './type/video.types';
+import { ValidationError } from '@nestjs/common';
 
 describe('VideoGateway', () => {
   let gateway: VideoGateway;
@@ -270,6 +271,136 @@ describe('VideoGateway', () => {
         'active-streams-response',
         expect.objectContaining({ streams: [{ sessionId: 's1', userId: 'user-1' }], count: 1 }),
       );
+    });
+  });
+
+  describe('formatValidationErrors', () => {
+    it('joins constraint messages from multiple errors', () => {
+      const errors = [
+        { constraints: { isString: 'sessionId must be a string' } },
+        { constraints: { isNotEmpty: 'frameId should not be empty', isString: 'frameId must be a string' } },
+      ] as unknown as ValidationError[];
+
+      expect(formatValidationErrors(errors)).toBe(
+        'sessionId must be a string; frameId should not be empty, frameId must be a string',
+      );
+    });
+
+    it('falls back to a generic message when there are no constraints', () => {
+      const errors = [{ constraints: undefined }] as unknown as ValidationError[];
+
+      expect(formatValidationErrors(errors)).toBe('유효하지 않은 요청입니다.');
+    });
+  });
+
+  describe('afterInit', () => {
+    it('stores the server instance and starts connection monitoring', () => {
+      const fakeServer = {} as never;
+
+      gateway.afterInit(fakeServer);
+
+      expect((gateway as any).server).toBe(fakeServer);
+    });
+  });
+
+  describe('heartbeat lifecycle', () => {
+    it('emits a heartbeat while the client stays connected', async () => {
+      const client = buildClient({ auth: 'Bearer valid-token' });
+      mockJwtService.verifyToken.mockResolvedValue({ id: 'user-1', email: 'a@a.com', type: 'access' });
+
+      await gateway.handleConnection(client);
+      (client as any).emit.mockClear();
+      jest.advanceTimersByTime(30000);
+
+      expect((client as any).emit).toHaveBeenCalledWith('heartbeat', expect.objectContaining({ timestamp: expect.any(Number) }));
+    });
+
+    it('stops the heartbeat interval once the client disconnects mid-interval', async () => {
+      const client = buildClient({ auth: 'Bearer valid-token' });
+      mockJwtService.verifyToken.mockResolvedValue({ id: 'user-1', email: 'a@a.com', type: 'access' });
+
+      await gateway.handleConnection(client);
+      (client as any).connected = false;
+      (client as any).emit.mockClear();
+      jest.advanceTimersByTime(30000);
+
+      expect((client as any).emit).not.toHaveBeenCalledWith('heartbeat', expect.anything());
+    });
+
+    it('clears the registered heartbeat interval on disconnect', async () => {
+      const client = buildClient({ auth: 'Bearer valid-token', user: { id: 'user-1', type: 'access' } });
+      mockJwtService.verifyToken.mockResolvedValue({ id: 'user-1', email: 'a@a.com', type: 'access' });
+      await gateway.handleConnection(client);
+
+      await gateway.handleDisconnect(client);
+      (client as any).emit.mockClear();
+      jest.advanceTimersByTime(30000);
+
+      expect((client as any).emit).not.toHaveBeenCalledWith('heartbeat', expect.anything());
+    });
+  });
+
+  describe('startConnectionMonitoring', () => {
+    it('runs the periodic monitoring check without throwing', () => {
+      gateway.afterInit({} as never);
+
+      expect(() => jest.advanceTimersByTime(60000)).not.toThrow();
+    });
+  });
+
+  describe('extractToken fallback (non-Bearer-prefixed token)', () => {
+    it('accepts a raw token without the "Bearer " prefix', async () => {
+      const client = buildClient({ auth: 'raw-token-without-prefix' });
+      mockJwtService.verifyToken.mockResolvedValue({ id: 'user-1', email: 'a@a.com', type: 'access' });
+
+      await gateway.handleConnection(client);
+
+      expect(mockJwtService.verifyToken).toHaveBeenCalledWith('raw-token-without-prefix');
+      expect((client as any).disconnect).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('error branches', () => {
+    it('handleDisconnect logs and continues when stopVideoStream throws during cleanup', async () => {
+      const client = buildClient({ user: { id: 'user-1', type: 'access' } });
+      mockVideoService.startVideoStream.mockResolvedValue({ sessionId: 'session-1' });
+      await gateway.handleStartVideoStream({ sessionId: 'session-1', userId: 'user-1' } as never, client);
+      mockVideoService.stopVideoStream.mockRejectedValue(new Error('cleanup failed'));
+
+      await expect(gateway.handleDisconnect(client)).resolves.toBeUndefined();
+    });
+
+    it('handleAudioFrame emits audio-frame-error when the service throws', async () => {
+      const client = buildClient({ user: { id: 'user-1', type: 'access' } });
+      mockVideoService.startVideoStream.mockResolvedValue({ sessionId: 's1' });
+      await gateway.handleStartVideoStream({ sessionId: 's1', userId: 'user-1' } as never, client);
+      mockVideoService.processAudioFrame.mockRejectedValue(new Error('stt failed'));
+
+      await gateway.handleAudioFrame({ sessionId: 's1', frameId: 'f1' } as never, client);
+
+      expect((client as any).emit).toHaveBeenCalledWith('audio-frame-error', expect.objectContaining({ error: 'stt failed' }));
+    });
+
+    it('handleVideoFrame emits video-frame-error when the service throws', async () => {
+      const client = buildClient({ user: { id: 'user-1', type: 'access' } });
+      mockVideoService.startVideoStream.mockResolvedValue({ sessionId: 's1' });
+      await gateway.handleStartVideoStream({ sessionId: 's1', userId: 'user-1' } as never, client);
+      mockVideoService.processVideoFrame.mockRejectedValue(new Error('frame processing failed'));
+
+      await gateway.handleVideoFrame({ sessionId: 's1', frameId: 'f1', frameData: 'x', timestamp: 1 } as never, client);
+
+      expect((client as any).emit).toHaveBeenCalledWith('video-frame-error', expect.objectContaining({ error: 'frame processing failed' }));
+    });
+
+    it('handleStopVideoStream emits video-stream-error when the service throws', async () => {
+      const client = buildClient({ user: { id: 'user-1', type: 'access' } });
+      mockVideoService.startVideoStream.mockResolvedValue({ sessionId: 's1' });
+      await gateway.handleStartVideoStream({ sessionId: 's1', userId: 'user-1' } as never, client);
+      mockVideoService.stopVideoStream.mockRejectedValue(new Error('stop failed'));
+
+      await gateway.handleStopVideoStream({ sessionId: 's1', userId: 'user-1' } as never, client);
+
+      expect((client as any).emit).toHaveBeenCalledWith('video-stream-error', expect.objectContaining({ error: 'stop failed' }));
     });
   });
 });

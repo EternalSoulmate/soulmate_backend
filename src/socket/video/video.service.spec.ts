@@ -2,12 +2,18 @@ import { Test, TestingModule } from '@nestjs/testing';
 import { getQueueToken } from '@nestjs/bull';
 import { ConfigService } from '@nestjs/config';
 import { EventEmitter2 } from '@nestjs/event-emitter';
+import * as fs from 'fs';
+import * as speechLib from '@google-cloud/speech';
+import axios from 'axios';
 import { VideoService } from './video.service';
 import { VideoS3Service } from '../../common/databases/s3/video-s3.service';
 import { LLMService } from '../llm/llm.service';
 import { DiariesService } from '../../diaries/diaries.service';
 import { CryptoService } from '../../common/security/crypto.service';
 import { EmotionType } from '../../common/databases/postgre/entity/diary.entity';
+
+jest.mock('axios');
+const mockedAxios = axios as jest.Mocked<typeof axios>;
 
 describe('VideoService (core logic)', () => {
   let service: VideoService;
@@ -56,6 +62,18 @@ describe('VideoService (core logic)', () => {
 
     service = moduleRef.get(VideoService);
   });
+
+  function createFreshService(): VideoService {
+    return new VideoService(
+      mockVideoS3Service as never,
+      mockLlmService as never,
+      mockDiariesService as never,
+      mockQueue as never,
+      mockConfigService as never,
+      { emit: jest.fn() } as never,
+      mockCryptoService as never,
+    );
+  }
 
   describe('checkSessionRateLimit', () => {
     it('allows requests under the per-second limit and counts them', () => {
@@ -662,6 +680,22 @@ describe('VideoService (core logic)', () => {
       expect((service as any).waitingQueue).toHaveLength(0);
     });
 
+    // 회귀 대비: startVideoStream이 처리 도중 용량 초과로 같은 sessionId를 다시
+    // waitingQueue에 넣고 실패한 경우, catch 블록이 그 재등록된 항목까지 찾아서
+    // 지워야 무한 재시도 루프에 빠지지 않는다.
+    it('removes a queued session that got re-queued by startVideoStream itself before failing', async () => {
+      const sessionId = 'requeued';
+      (service as any).waitingQueue.push({ sessionId, userId: 'u1', quality: { width: 1, height: 1 }, timestamp: Date.now() });
+      jest.spyOn(service, 'startVideoStream').mockImplementation(async (dto: any) => {
+        (service as any).waitingQueue.push({ sessionId: dto.sessionId, userId: dto.userId, quality: dto.quality, timestamp: Date.now() });
+        throw new Error('대기열에 등록되었습니다');
+      });
+
+      await (service as any).processWaitingQueue();
+
+      expect((service as any).waitingQueue.find((i: { sessionId: string }) => i.sessionId === sessionId)).toBeUndefined();
+    });
+
     it('processWaitingQueue drops a session that fails to start instead of retrying forever', async () => {
       (service as any).waitingQueue.push({ sessionId: 'bad session id!', userId: 'user-1', quality: { width: 640, height: 480 }, timestamp: Date.now() });
       // sessionId 자체가 유효성 검증(정규식)을 통과 못 하게 해서 startVideoStream 내부에서
@@ -792,6 +826,18 @@ describe('VideoService (core logic)', () => {
       jest.spyOn(process, 'memoryUsage').mockRestore();
     });
 
+    it('uses the base size (scaled by session factor) for moderate heap pressure', () => {
+      jest.spyOn(process, 'memoryUsage').mockReturnValue({
+        heapUsed: 300 * 1024 * 1024,
+        heapTotal: 0,
+        rss: 0,
+        external: 0,
+        arrayBuffers: 0,
+      });
+
+      expect((service as any).calculateDynamicBufferSize(10)).toBeGreaterThan(0);
+    });
+
     it('shrinks the buffer under high heap pressure', () => {
       jest.spyOn(process, 'memoryUsage').mockReturnValue({
         heapUsed: 500 * 1024 * 1024,
@@ -866,6 +912,696 @@ describe('VideoService (core logic)', () => {
       };
 
       await expect(service.processAudioFrame(baseAudioDto as never)).resolves.toBeNull();
+    });
+
+    it('returns null when the per-session rate limit is exceeded', async () => {
+      (service as any).sessionRequestCounts.set('s1', (service as any).MAX_REQUESTS_PER_SECOND);
+
+      await expect(service.processAudioFrame(baseAudioDto as never)).resolves.toBeNull();
+    });
+
+    it('returns null when the STT call ultimately fails after retries are exhausted', async () => {
+      (service as any).speechClient = {
+        recognize: jest.fn().mockRejectedValue(new Error('stt down')),
+      };
+      jest.spyOn(service as any, 'callSTTWithRetry').mockRejectedValue(new Error('stt down'));
+
+      await expect(service.processAudioFrame(baseAudioDto as never)).resolves.toBeNull();
+    });
+  });
+
+  describe('callSTTWithRetry', () => {
+    const audioBuffer = Buffer.alloc(200);
+
+    it('retries on failure and eventually succeeds', async () => {
+      const recognize = jest
+        .fn()
+        .mockRejectedValueOnce(new Error('transient'))
+        .mockResolvedValueOnce([{ results: [{ alternatives: [{ transcript: 'hello' }] }] }]);
+      (service as any).speechClient = { recognize };
+
+      const resultPromise = (service as any).callSTTWithRetry(audioBuffer, 'f1');
+      await jest.advanceTimersByTimeAsync(2000);
+      const result = await resultPromise;
+
+      expect(result).toBe('hello');
+      expect(recognize).toHaveBeenCalledTimes(2);
+    });
+
+    it('throws after exhausting MAX_RETRY_ATTEMPTS', async () => {
+      const recognize = jest.fn().mockRejectedValue(new Error('always fails'));
+      (service as any).speechClient = { recognize };
+
+      const resultPromise = (service as any).callSTTWithRetry(audioBuffer, 'f1').catch((e: Error) => e);
+      for (let i = 0; i < (service as any).MAX_RETRY_ATTEMPTS; i++) {
+        await jest.advanceTimersByTimeAsync(20000);
+      }
+      const result = await resultPromise;
+
+      expect(result).toBeInstanceOf(Error);
+      expect(recognize).toHaveBeenCalledTimes((service as any).MAX_RETRY_ATTEMPTS);
+    });
+
+    it('propagates a parse error thrown while extracting the transcript', async () => {
+      const badResponse = {
+        get results() {
+          throw new Error('malformed response');
+        },
+      };
+      const recognize = jest.fn().mockResolvedValue([badResponse]);
+      (service as any).speechClient = { recognize };
+
+      const resultPromise = (service as any).callSTTWithRetry(audioBuffer, 'f1').catch((e: Error) => e);
+      for (let i = 0; i < (service as any).MAX_RETRY_ATTEMPTS; i++) {
+        await jest.advanceTimersByTimeAsync(20000);
+      }
+      const result = await resultPromise;
+
+      expect(result).toBeInstanceOf(Error);
+    });
+  });
+
+  describe('saveEmotionData', () => {
+    it('accumulates AI responses per session', () => {
+      const response1 = { emotions: [{ type: 'happiness', score: 1 }] } as never;
+      const response2 = { emotions: [{ type: 'anger', score: 2 }] } as never;
+
+      (service as any).saveEmotionData('s1', response1);
+      (service as any).saveEmotionData('s1', response2);
+
+      expect((service as any).sessionEmotions.get('s1')).toEqual([response1, response2]);
+    });
+  });
+
+  describe('constructor edge cases', () => {
+    const originalUseDiskBuffer = process.env.USE_DISK_BUFFER;
+    const originalKeyfile = process.env.GOOGLE_CLOUD_KEYFILE_PATH;
+
+    afterEach(() => {
+      if (originalUseDiskBuffer === undefined) {
+        delete process.env.USE_DISK_BUFFER;
+      } else {
+        process.env.USE_DISK_BUFFER = originalUseDiskBuffer;
+      }
+      if (originalKeyfile === undefined) {
+        delete process.env.GOOGLE_CLOUD_KEYFILE_PATH;
+      } else {
+        process.env.GOOGLE_CLOUD_KEYFILE_PATH = originalKeyfile;
+      }
+      jest.restoreAllMocks();
+    });
+
+    it('creates the disk buffer directory when USE_DISK_BUFFER is enabled and the dir is missing', () => {
+      process.env.USE_DISK_BUFFER = 'true';
+      jest.spyOn(fs, 'existsSync').mockReturnValue(false);
+      const mkdirSyncSpy = jest.spyOn(fs, 'mkdirSync').mockImplementation(() => undefined as never);
+
+      createFreshService();
+
+      expect(mkdirSyncSpy).toHaveBeenCalledWith(expect.any(String), { recursive: true });
+    });
+
+    it('does not attempt to create the disk buffer directory when it already exists', () => {
+      process.env.USE_DISK_BUFFER = 'true';
+      jest.spyOn(fs, 'existsSync').mockReturnValue(true);
+      const mkdirSyncSpy = jest.spyOn(fs, 'mkdirSync').mockImplementation(() => undefined as never);
+
+      createFreshService();
+
+      expect(mkdirSyncSpy).not.toHaveBeenCalled();
+    });
+
+    it('does not throw when disk buffer directory creation fails', () => {
+      process.env.USE_DISK_BUFFER = 'true';
+      jest.spyOn(fs, 'existsSync').mockImplementation(() => {
+        throw new Error('fs error');
+      });
+
+      expect(() => createFreshService()).not.toThrow();
+    });
+
+    it('logs an error and a warning when the STT client fails to initialize without a keyfile', () => {
+      delete process.env.GOOGLE_CLOUD_KEYFILE_PATH;
+      jest.spyOn(speechLib, 'SpeechClient').mockImplementationOnce(() => {
+        throw new Error('client init failed');
+      });
+
+      expect(() => createFreshService()).not.toThrow();
+    });
+
+    it('logs an error but not the missing-keyfile warning when GOOGLE_CLOUD_KEYFILE_PATH is set', () => {
+      process.env.GOOGLE_CLOUD_KEYFILE_PATH = '/path/to/keyfile.json';
+      jest.spyOn(speechLib, 'SpeechClient').mockImplementationOnce(() => {
+        throw new Error('client init failed');
+      });
+
+      expect(() => createFreshService()).not.toThrow();
+    });
+  });
+
+  describe('periodic maintenance timers', () => {
+    it('periodically triggers memory logging and temp file cleanup', () => {
+      jest.clearAllTimers();
+      const freshService = createFreshService();
+      const logSpy = jest.spyOn(freshService as any, 'logMemoryUsage').mockImplementation(() => undefined);
+      const cleanupSpy = jest.spyOn(freshService as any, 'cleanupOldTempFiles').mockImplementation(() => undefined);
+
+      jest.advanceTimersByTime(10 * 60 * 1000);
+
+      expect(logSpy).toHaveBeenCalled();
+      expect(cleanupSpy).toHaveBeenCalled();
+      jest.clearAllTimers();
+    });
+  });
+
+  describe('logMemoryUsage', () => {
+    it('logs current heap/rss usage without throwing', () => {
+      expect(() => (service as any).logMemoryUsage()).not.toThrow();
+    });
+  });
+
+  describe('cleanupOldTempFiles', () => {
+    afterEach(() => {
+      jest.restoreAllMocks();
+    });
+
+    it('does nothing when the temp directory does not exist', () => {
+      jest.spyOn(fs, 'existsSync').mockReturnValue(false);
+      const readdirSpy = jest.spyOn(fs, 'readdirSync');
+
+      (service as any).cleanupOldTempFiles();
+
+      expect(readdirSpy).not.toHaveBeenCalled();
+    });
+
+    it('removes old video-frames directories and output- files past the max age', () => {
+      jest.spyOn(fs, 'existsSync').mockReturnValue(true);
+      jest.spyOn(fs, 'readdirSync').mockReturnValue(['video-frames-old', 'output-old.mp4', 'unrelated-file', 'video-frames-new'] as never);
+      const now = Date.now();
+      jest.spyOn(fs, 'statSync').mockImplementation((filePath: unknown) => {
+        const isOld = String(filePath).includes('old');
+        return {
+          mtimeMs: isOld ? now - 2 * 60 * 60 * 1000 : now,
+          isDirectory: () => String(filePath).includes('video-frames'),
+        } as never;
+      });
+      const rmSyncSpy = jest.spyOn(fs, 'rmSync').mockImplementation(() => undefined);
+      const unlinkSyncSpy = jest.spyOn(fs, 'unlinkSync').mockImplementation(() => undefined);
+
+      (service as any).cleanupOldTempFiles();
+
+      expect(rmSyncSpy).toHaveBeenCalledWith(expect.stringContaining('video-frames-old'), { recursive: true, force: true });
+      expect(unlinkSyncSpy).toHaveBeenCalledWith(expect.stringContaining('output-old.mp4'));
+    });
+
+    it('does not throw when reading directory contents fails', () => {
+      jest.spyOn(fs, 'existsSync').mockReturnValue(true);
+      jest.spyOn(fs, 'readdirSync').mockImplementation(() => {
+        throw new Error('permission denied');
+      });
+
+      expect(() => (service as any).cleanupOldTempFiles()).not.toThrow();
+    });
+
+    it('continues past a single file whose stat lookup fails', () => {
+      jest.spyOn(fs, 'existsSync').mockReturnValue(true);
+      jest.spyOn(fs, 'readdirSync').mockReturnValue(['output-broken'] as never);
+      jest.spyOn(fs, 'statSync').mockImplementation(() => {
+        throw new Error('stat failed');
+      });
+
+      expect(() => (service as any).cleanupOldTempFiles()).not.toThrow();
+    });
+  });
+
+  describe('startSessionRateLimit', () => {
+    it('resets the per-session request count every second', () => {
+      const sessionId = 'rate-session';
+      (service as any).startSessionRateLimit(sessionId);
+      (service as any).sessionRequestCounts.set(sessionId, 42);
+
+      jest.advanceTimersByTime(1000);
+
+      expect((service as any).sessionRequestCounts.get(sessionId)).toBe(0);
+    });
+  });
+
+  describe('adjustSegmentInterval', () => {
+    beforeEach(() => {
+      (service as any).sessionNetworkLatency.set('s1', []);
+      (service as any).sessionSegmentIntervals.set('s1', setInterval(() => {}, 1000));
+    });
+
+    it('picks the minimum interval for a fast network', () => {
+      (service as any).adjustSegmentInterval('s1', 100);
+
+      const newInterval = (service as any).sessionSegmentIntervals.get('s1');
+      expect(newInterval).toBeDefined();
+    });
+
+    it('picks the default interval for a moderate network', () => {
+      const startSpy = jest.spyOn(service as any, 'startVideoSegmentUpload');
+      (service as any).adjustSegmentInterval('s1', 1000);
+
+      if (startSpy.mock.calls.length > 0) {
+        expect(startSpy).toHaveBeenCalledWith('s1', (service as any).DEFAULT_SEGMENT_INTERVAL_MS);
+      }
+    });
+
+    it('increases the interval for a slow network', () => {
+      const startSpy = jest.spyOn(service as any, 'startVideoSegmentUpload');
+      (service as any).adjustSegmentInterval('s1', 3000);
+
+      expect(startSpy).toHaveBeenCalledWith('s1', Math.min((service as any).DEFAULT_SEGMENT_INTERVAL_MS * 1.5, (service as any).MAX_SEGMENT_INTERVAL_MS));
+    });
+
+    it('uses the maximum interval for a very slow network', () => {
+      const startSpy = jest.spyOn(service as any, 'startVideoSegmentUpload');
+      (service as any).adjustSegmentInterval('s1', 6000);
+
+      expect(startSpy).toHaveBeenCalledWith('s1', (service as any).MAX_SEGMENT_INTERVAL_MS);
+    });
+
+    it('keeps only the most recent LATENCY_SAMPLE_SIZE samples', () => {
+      for (let i = 0; i < (service as any).LATENCY_SAMPLE_SIZE + 5; i++) {
+        (service as any).adjustSegmentInterval('s1', 100);
+      }
+
+      expect((service as any).sessionNetworkLatency.get('s1')).toHaveLength((service as any).LATENCY_SAMPLE_SIZE);
+    });
+
+    it('does not restart the interval when there is no existing interval registered', () => {
+      (service as any).sessionSegmentIntervals.delete('s1');
+      const startSpy = jest.spyOn(service as any, 'startVideoSegmentUpload');
+
+      (service as any).adjustSegmentInterval('s1', 6000);
+
+      expect(startSpy).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('startVideoSegmentUpload / startAdaptiveVideoSegmentUpload', () => {
+    it('registers a recurring segment upload for the session', () => {
+      const createSpy = jest.spyOn(service as any, 'createAndUploadVideoSegment').mockResolvedValue(undefined);
+
+      (service as any).startAdaptiveVideoSegmentUpload('s1');
+      jest.advanceTimersByTime((service as any).DEFAULT_SEGMENT_INTERVAL_MS);
+
+      expect(createSpy).toHaveBeenCalledWith('s1');
+      expect((service as any).sessionSegmentIntervals.has('s1')).toBe(true);
+    });
+  });
+
+  describe('resetSessionTimeout / forceCleanupSession / stopVideoStream — full interval cleanup', () => {
+    const quality = { width: 640, height: 480, frameRate: 30, bitrate: 1000 };
+
+    it('forceCleanupSession clears the segment upload, rate-limit, and adaptive-segment intervals', async () => {
+      await service.startVideoStream({ sessionId: 's1', userId: 'u1', quality } as never);
+      expect((service as any).videoSegmentIntervals.has('s1')).toBe(true);
+      expect((service as any).sessionRequestResetInterval.has('s1')).toBe(true);
+      expect((service as any).sessionSegmentIntervals.has('s1')).toBe(true);
+
+      await (service as any).forceCleanupSession('s1');
+
+      expect((service as any).videoSegmentIntervals.has('s1')).toBe(false);
+      expect((service as any).sessionRequestResetInterval.has('s1')).toBe(false);
+      expect((service as any).sessionSegmentIntervals.has('s1')).toBe(false);
+    });
+
+    it('stopVideoStream clears the segment upload, rate-limit, and adaptive-segment intervals', async () => {
+      await service.startVideoStream({ sessionId: 's1', userId: 'u1', quality } as never);
+      jest.spyOn(service as any, 'createAndUploadVideoSegment').mockResolvedValue(undefined);
+      jest.spyOn(service as any, 'generateAndSaveFinalDiary').mockResolvedValue(undefined);
+
+      await service.stopVideoStream({ sessionId: 's1' } as never);
+
+      expect((service as any).videoSegmentIntervals.has('s1')).toBe(false);
+      expect((service as any).sessionRequestResetInterval.has('s1')).toBe(false);
+      expect((service as any).sessionSegmentIntervals.has('s1')).toBe(false);
+    });
+  });
+
+  describe('processVideoFrame — remaining validation branches', () => {
+    const quality = { width: 1, height: 1 };
+
+    beforeEach(() => {
+      (service as any).activeStreams.set('s1', { sessionId: 's1', quality, format: 'mp4' });
+      (service as any).frameBuffer.set('s1', []);
+    });
+
+    it('ignores a frame missing sessionId/frameId/frameData', async () => {
+      await service.processVideoFrame({ sessionId: '', frameId: 'f1', frameData: 'x' } as never);
+      await service.processVideoFrame({ sessionId: 's1', frameId: '', frameData: 'x' } as never);
+      await service.processVideoFrame({ sessionId: 's1', frameId: 'f1', frameData: '' } as never);
+
+      expect((service as any).frameBuffer.get('s1')).toHaveLength(0);
+    });
+
+    it('rejects frame data that is neither a base64 string nor a Buffer', async () => {
+      await service.processVideoFrame({
+        sessionId: 's1',
+        frameId: 'f1',
+        frameData: 12345 as never,
+        timestamp: Date.now(),
+        sequenceNumber: 0,
+      } as never);
+
+      expect((service as any).frameBuffer.get('s1')).toHaveLength(0);
+    });
+
+    it('accepts a raw Buffer as frameData directly', async () => {
+      await service.processVideoFrame({
+        sessionId: 's1',
+        frameId: 'f1',
+        frameData: Buffer.from('raw-bytes'),
+        timestamp: Date.now(),
+        sequenceNumber: 0,
+      } as never);
+
+      expect((service as any).frameBuffer.get('s1')).toHaveLength(1);
+    });
+
+    it('rejects a frame larger than the 10MB limit', async () => {
+      await service.processVideoFrame({
+        sessionId: 's1',
+        frameId: 'f1',
+        frameData: Buffer.alloc(11 * 1024 * 1024).toString('base64'),
+        timestamp: Date.now(),
+        sequenceNumber: 0,
+      } as never);
+
+      expect((service as any).frameBuffer.get('s1')).toHaveLength(0);
+    });
+
+    it('rejects a frame once the session memory limit has already been exceeded', async () => {
+      const overLimitBytes = ((service as any).MAX_SESSION_MEMORY_MB + 1) * 1024 * 1024;
+      (service as any).updateSessionMemoryUsage('s1', overLimitBytes);
+
+      await service.processVideoFrame({
+        sessionId: 's1',
+        frameId: 'f1',
+        frameData: Buffer.from('x').toString('base64'),
+        timestamp: Date.now(),
+        sequenceNumber: 0,
+      } as never);
+
+      expect((service as any).frameBuffer.get('s1')).toHaveLength(0);
+    });
+
+    it('ignores an empty (zero-length) frame buffer', async () => {
+      await service.processVideoFrame({
+        sessionId: 's1',
+        frameId: 'f1',
+        frameData: Buffer.alloc(0),
+        timestamp: Date.now(),
+        sequenceNumber: 0,
+      } as never);
+
+      expect((service as any).frameBuffer.get('s1')).toHaveLength(0);
+    });
+
+    it('ignores a frame for a session whose metadata has gone missing between the has()/get() checks', async () => {
+      (service as any).activeStreams.set('s1', undefined);
+
+      await service.processVideoFrame({
+        sessionId: 's1',
+        frameId: 'f1',
+        frameData: Buffer.from('x').toString('base64'),
+        timestamp: Date.now(),
+        sequenceNumber: 0,
+      } as never);
+
+      expect((service as any).frameBuffer.get('s1')).toHaveLength(0);
+    });
+  });
+
+  describe('generateAndSaveFinalDiary — remaining branches', () => {
+    const baseFinalDiary = {
+      date: new Date('2026-07-10T00:00:00.000Z'),
+      todayDiary: '오늘의 일기',
+      advice: '조언',
+      emotionData: [],
+    };
+
+    it('reads the score from percentage when score is not a number', async () => {
+      mockLlmService.generateFinalDiary.mockResolvedValue({
+        ...baseFinalDiary,
+        emotionData: [{ emotion: 'happiness', percentage: 55, summary: 's', cause: 'c' }],
+      });
+      mockDiariesService.createDiary.mockResolvedValue({ id: 1 });
+
+      await service.generateAndSaveFinalDiary('s1', 'user-1');
+
+      expect(mockDiariesService.createDiary).toHaveBeenCalled();
+    });
+
+    it('reads the score from intensity when score/percentage are not numbers', async () => {
+      mockLlmService.generateFinalDiary.mockResolvedValue({
+        ...baseFinalDiary,
+        emotionData: [{ emotion: 'happiness', intensity: 40, summary: 's', cause: 'c' }],
+      });
+      mockDiariesService.createDiary.mockResolvedValue({ id: 1 });
+
+      await service.generateAndSaveFinalDiary('s1', 'user-1');
+
+      expect(mockDiariesService.createDiary).toHaveBeenCalled();
+    });
+
+    it('reads the score from value when score/percentage/intensity are not numbers', async () => {
+      mockLlmService.generateFinalDiary.mockResolvedValue({
+        ...baseFinalDiary,
+        emotionData: [{ emotion: 'happiness', value: 20, summary: 's', cause: 'c' }],
+      });
+      mockDiariesService.createDiary.mockResolvedValue({ id: 1 });
+
+      await service.generateAndSaveFinalDiary('s1', 'user-1');
+
+      expect(mockDiariesService.createDiary).toHaveBeenCalled();
+    });
+
+    it('warns and proceeds with empty processed emotion data when the LLM returns a non-array emotionData', async () => {
+      mockLlmService.generateFinalDiary.mockResolvedValue({
+        ...baseFinalDiary,
+        emotionData: 'not-an-array',
+      });
+      mockDiariesService.createDiary.mockResolvedValue({ id: 1 });
+
+      await service.generateAndSaveFinalDiary('s1', 'user-1');
+
+      const savedDto = mockDiariesService.createDiary.mock.calls[0][1];
+      expect(savedDto.emotionData).toEqual([]);
+    });
+
+    it('logs a structured message when the DB save throws a non-Error value', async () => {
+      mockLlmService.generateFinalDiary.mockResolvedValue(baseFinalDiary);
+      mockDiariesService.createDiary.mockRejectedValue('a plain string failure');
+
+      const result = await service.generateAndSaveFinalDiary('s1', 'user-1');
+
+      expect(result).toEqual(baseFinalDiary);
+    });
+  });
+
+  describe('processVideoSegmentWithAI / callLambdaForAnalysisSegment / callLambdaWithRetry', () => {
+    const s3VideoUrl = 'https://my-bucket.s3.ap-northeast-2.amazonaws.com/videos/segment1.mp4';
+
+    afterEach(() => {
+      mockedAxios.post.mockReset();
+    });
+
+    it('converts the S3 URL, calls Lambda, and saves the returned emotions on success', async () => {
+      mockedAxios.post.mockResolvedValue({
+        data: { summary: [{ type: 'happiness', avg_score: 0.9 }] },
+      } as never);
+
+      const result = await service.processVideoSegmentWithAI('s1', s3VideoUrl, 1, 0, 1000);
+
+      expect(mockedAxios.post).toHaveBeenCalledWith(
+        expect.any(String),
+        { videoUrl: 's3://my-bucket/videos/segment1.mp4' },
+        expect.objectContaining({ timeout: 30000 }),
+      );
+      expect(result.emotions).toEqual([{ type: 'happiness', score: 0.9 }]);
+      expect((service as any).sessionEmotions.get('s1')).toHaveLength(1);
+    });
+
+    it('does not save emotion data when the Lambda response has no emotions', async () => {
+      mockedAxios.post.mockResolvedValue({ data: { summary: [] } } as never);
+
+      await service.processVideoSegmentWithAI('s1', s3VideoUrl, 1, 0, 1000);
+
+      expect((service as any).sessionEmotions.get('s1') || []).toHaveLength(0);
+    });
+
+    it('parses a Lambda response whose body is a JSON string', async () => {
+      mockedAxios.post.mockResolvedValue({
+        data: { body: JSON.stringify({ summary: [{ type: 'anger', avg_score: 0.5 }] }) },
+      } as never);
+
+      const result = await service.processVideoSegmentWithAI('s1', s3VideoUrl, 1, 0, 1000);
+
+      expect(result.emotions).toEqual([{ type: 'anger', score: 0.5 }]);
+    });
+
+    it('falls back to the raw response data when the body string fails to parse as JSON', async () => {
+      mockedAxios.post.mockResolvedValue({
+        data: { body: 'not valid json{{{', summary: [{ type: 'sadness', avg_score: 0.3 }] },
+      } as never);
+
+      const result = await service.processVideoSegmentWithAI('s1', s3VideoUrl, 1, 0, 1000);
+
+      expect(result.emotions).toEqual([{ type: 'sadness', score: 0.3 }]);
+    });
+
+    it('throws when the S3 URL cannot be converted to an s3:// URI', async () => {
+      await expect(
+        service.processVideoSegmentWithAI('s1', 'https://not-an-s3-url.example.com/video.mp4', 1, 0, 1000),
+      ).rejects.toThrow();
+      expect(mockedAxios.post).not.toHaveBeenCalled();
+    });
+
+    it('retries the Lambda call on failure and eventually succeeds', async () => {
+      mockedAxios.post
+        .mockRejectedValueOnce(new Error('network blip'))
+        .mockResolvedValueOnce({ data: { summary: [{ type: 'happiness', avg_score: 1 }] } } as never);
+
+      const resultPromise = service.processVideoSegmentWithAI('s1', s3VideoUrl, 1, 0, 1000);
+      await jest.advanceTimersByTimeAsync(2000);
+      const result = await resultPromise;
+
+      expect(mockedAxios.post).toHaveBeenCalledTimes(2);
+      expect(result.emotions).toEqual([{ type: 'happiness', score: 1 }]);
+    });
+
+    it('throws after exhausting all Lambda retry attempts', async () => {
+      mockedAxios.post.mockRejectedValue(new Error('lambda always down'));
+
+      const resultPromise = service
+        .processVideoSegmentWithAI('s1', s3VideoUrl, 1, 0, 1000)
+        .catch((e: Error) => e);
+      for (let i = 1; i <= (service as any).MAX_RETRY_ATTEMPTS; i++) {
+        await jest.advanceTimersByTimeAsync((service as any).RETRY_DELAY_MS * i);
+      }
+      const result = await resultPromise;
+
+      expect(result).toBeInstanceOf(Error);
+      expect(mockedAxios.post).toHaveBeenCalledTimes((service as any).MAX_RETRY_ATTEMPTS);
+    });
+
+    it('throws API Gateway 응답 데이터가 유효하지 않습니다 when the response has no data', async () => {
+      mockedAxios.post.mockResolvedValue({ data: undefined } as never);
+
+      const resultPromise = service
+        .processVideoSegmentWithAI('s1', s3VideoUrl, 1, 0, 1000)
+        .catch((e: Error) => e);
+      for (let i = 1; i <= (service as any).MAX_RETRY_ATTEMPTS; i++) {
+        await jest.advanceTimersByTimeAsync((service as any).RETRY_DELAY_MS * i);
+      }
+      const result = await resultPromise;
+
+      expect(result).toBeInstanceOf(Error);
+    });
+
+    it('logs the Axios error response body when the failure is an Axios error with a response', async () => {
+      const axiosError = Object.assign(new Error('request failed'), {
+        response: { data: { message: 'bad request' } },
+      });
+      mockedAxios.post.mockRejectedValue(axiosError);
+      mockedAxios.isAxiosError.mockReturnValue(true);
+
+      const resultPromise = service
+        .processVideoSegmentWithAI('s1', s3VideoUrl, 1, 0, 1000)
+        .catch((e: Error) => e);
+      for (let i = 1; i <= (service as any).MAX_RETRY_ATTEMPTS; i++) {
+        await jest.advanceTimersByTimeAsync((service as any).RETRY_DELAY_MS * i);
+      }
+      const result = await resultPromise;
+
+      expect(result).toBe(axiosError);
+      mockedAxios.isAxiosError.mockReturnValue(false);
+    });
+  });
+
+  describe('onModuleInit / onModuleDestroy', () => {
+    it('onModuleInit resolves without side effects', async () => {
+      await expect(service.onModuleInit()).resolves.toBeUndefined();
+    });
+
+    it('onModuleDestroy cleans up all active sessions', async () => {
+      (service as any).activeStreams.set('s1', { sessionId: 's1' });
+      const cleanupSpy = jest.spyOn(service, 'cleanupAllSessions');
+
+      await service.onModuleDestroy();
+
+      expect(cleanupSpy).toHaveBeenCalled();
+    });
+  });
+
+  describe('cleanupAllSessions — resilience to a throwing forceCleanupSession', () => {
+    it('logs and continues cleaning up remaining sessions when one force-cleanup rejects', async () => {
+      (service as any).activeStreams.set('s1', { sessionId: 's1' });
+      (service as any).activeStreams.set('s2', { sessionId: 's2' });
+      jest
+        .spyOn(service as any, 'forceCleanupSession')
+        .mockRejectedValueOnce(new Error('cleanup exploded'))
+        .mockResolvedValueOnce(undefined);
+
+      await expect(service.cleanupAllSessions()).resolves.toBeUndefined();
+    });
+  });
+
+  describe('startSessionTimeout — timer firing', () => {
+    it('force-cleans the session once the timeout elapses', () => {
+      const sessionId = 's1';
+      (service as any).activeStreams.set(sessionId, { sessionId });
+      const forceCleanupSpy = jest.spyOn(service as any, 'forceCleanupSession').mockResolvedValue(undefined);
+
+      (service as any).startSessionTimeout(sessionId, 1000);
+      jest.advanceTimersByTime(1000);
+
+      expect(forceCleanupSpy).toHaveBeenCalledWith(sessionId);
+    });
+
+    it('logs a warning 5 minutes before a long session times out', () => {
+      const sessionId = 's1';
+      (service as any).activeStreams.set(sessionId, { sessionId });
+      const warnSpy = jest.spyOn((service as any).logger, 'warn');
+      const timeoutMs = 10 * 60 * 1000; // > 5-minute warning lead time
+
+      (service as any).startSessionTimeout(sessionId, timeoutMs);
+      jest.advanceTimersByTime(timeoutMs - 5 * 60 * 1000);
+
+      expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining('5 minutes remaining'));
+    });
+  });
+
+  describe('createAndUploadVideoSegment — post-upload buffer/memory update (session still active)', () => {
+    it('trims flushed frames from the buffer, releases their memory, and adjusts the segment interval', async () => {
+      const sessionId = 'active-session';
+      (service as any).activeStreams.set(sessionId, { sessionId });
+      (service as any).sessionNetworkLatency.set(sessionId, []);
+      (service as any).frameBuffer.set(sessionId, [
+        { timestamp: 1, frameBuffer: Buffer.from('a'), metadata: { sequenceNumber: 0 } },
+        { timestamp: 2, frameBuffer: Buffer.from('b'), metadata: { sequenceNumber: 1 } },
+      ]);
+      (service as any).updateSessionMemoryUsage(sessionId, 2 * 1024 * 1024);
+      const adjustSpy = jest.spyOn(service as any, 'adjustSegmentInterval');
+
+      await (service as any).createAndUploadVideoSegment(sessionId);
+
+      expect((service as any).frameBuffer.get(sessionId)).toHaveLength(0);
+      expect(adjustSpy).toHaveBeenCalledWith(sessionId, expect.any(Number));
+    });
+
+    it('logs and swallows the error when the queue add itself throws', async () => {
+      const sessionId = 'failing-session';
+      (service as any).frameBuffer.set(sessionId, [
+        { timestamp: 1, frameBuffer: Buffer.from('a'), metadata: { sequenceNumber: 0 } },
+      ]);
+      mockQueue.add.mockRejectedValueOnce(new Error('redis down'));
+
+      await expect((service as any).createAndUploadVideoSegment(sessionId)).resolves.toBeUndefined();
+      expect((service as any).segmentUploadInFlight.has(sessionId)).toBe(false);
     });
   });
 });

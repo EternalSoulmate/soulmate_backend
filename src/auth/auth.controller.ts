@@ -12,6 +12,7 @@ import {
 } from '@nestjs/common';
 import { LoginDto, TokenInfo } from './dto/login.dto';
 import { RefreshTokenDto } from './dto/refresh.dto';
+import { SocialCallbackResponseDto, LogoutResponseDto } from './dto/common.dto';
 import { AuthService } from './auth.service';
 import { authSwagger } from './common/auth.swagger';
 import { AuthGuard } from './common/auth.guard';
@@ -31,10 +32,10 @@ export class AuthController {
   @Get('/social-auth/:provider/callback')
   @authSwagger.socialCallback()
   handleSocialCallback(
-  @Param('provider') provider: string,
-    @Query('code') code: string,
-    @Res() res: Response,
-  ) {
+    @Param('provider') provider: string,
+      @Query('code') code: string,
+      @Res() res: Response,
+  ): Response<SocialCallbackResponseDto> {
     return res.json({
       provider,
       code,
@@ -62,7 +63,7 @@ export class AuthController {
   async logout(
     @Headers('authorization') authHeader: string,
       @Body() refreshDto: RefreshTokenDto,
-  ): Promise<{ success: boolean }> {
+  ): Promise<LogoutResponseDto> {
     const token = authHeader?.split(' ')[1];
     await this.authService.logout(token, refreshDto.refreshToken);
     return { success: true };

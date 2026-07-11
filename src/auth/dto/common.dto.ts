@@ -72,6 +72,74 @@ export class UserInfoResponseDto {
     email!: string;
 }
 
+export class SocialCallbackLoginExampleBodyDto {
+  @ApiProperty({
+    description: '소셜 로그인 제공자',
+    example: 'kakao',
+  })
+    provider!: string;
+
+  @ApiProperty({
+    description: '소셜 로그인 인증 코드',
+    example: 'authorization_code_here',
+  })
+    code!: string;
+}
+
+export class SocialCallbackLoginExampleDto {
+  @ApiProperty({
+    description: '로그인 요청 URL',
+    example: '/auth/login',
+  })
+    url!: string;
+
+  @ApiProperty({
+    description: '로그인 요청 HTTP 메서드',
+    example: 'POST',
+  })
+    method!: string;
+
+  @ApiProperty({
+    description: '로그인 요청 바디 예시',
+    type: SocialCallbackLoginExampleBodyDto,
+  })
+    body!: SocialCallbackLoginExampleBodyDto;
+}
+
+export class SocialCallbackResponseDto {
+  @ApiProperty({
+    description: '소셜 로그인 제공자',
+    example: 'kakao',
+  })
+    provider!: string;
+
+  @ApiProperty({
+    description: '소셜 로그인 인증 코드',
+    example: 'authorization_code_here',
+  })
+    code!: string;
+
+  @ApiProperty({
+    description: '안내 메시지',
+    example: '이 코드를 /auth/login API에 전송하세요',
+  })
+    message!: string;
+
+  @ApiProperty({
+    description: '/auth/login 호출 예시',
+    type: SocialCallbackLoginExampleDto,
+  })
+    loginExample!: SocialCallbackLoginExampleDto;
+}
+
+export class LogoutResponseDto {
+  @ApiProperty({
+    description: '로그아웃 처리 성공 여부',
+    example: true,
+  })
+    success!: boolean;
+}
+
 export class ErrorResponseDto {
   @ApiProperty({
     description: 'HTTP 상태 코드',

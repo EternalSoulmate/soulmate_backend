@@ -1,4 +1,4 @@
-import { CanActivate, ExecutionContext, Inject, Injectable, createParamDecorator, HttpException, HttpStatus, Logger } from '@nestjs/common';
+import { CanActivate, ExecutionContext, Inject, Injectable, HttpException, HttpStatus, Logger } from '@nestjs/common';
 import { ExpiredTokenException, InvalidTokenException } from './auth.exception';
 import { IJwtService } from '../service/auth.service.interface';
 import { ConfigService } from '@nestjs/config';
@@ -149,10 +149,3 @@ export class AuthGuard implements CanActivate {
     return 'unknown';
   }
 }
-
-export const CurrentUser = createParamDecorator(
-  (data: unknown, context: ExecutionContext) => {
-    const request = context.switchToHttp().getRequest<Request>();
-    return request.user;
-  },
-); 
