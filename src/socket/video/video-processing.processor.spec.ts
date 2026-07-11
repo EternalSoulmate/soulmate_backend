@@ -20,6 +20,7 @@ describe('VideoProcessingProcessor', () => {
     processVideoSegmentWithAI: jest.fn(),
     generateRealtimeDiaryFromEmotion: jest.fn(),
   };
+  const mockVideoQueue = { add: jest.fn().mockResolvedValue(undefined) };
 
   // fs 전체를 automock하면 @aws-sdk/client-s3가 내부적으로 쓰는 fs.promises가
   // 깨져서 모듈 로드 자체가 실패한다 — 필요한 함수만 spyOn으로 개별 모킹한다.
@@ -54,6 +55,7 @@ describe('VideoProcessingProcessor', () => {
     processor = new VideoProcessingProcessor(
       mockVideoS3Service as unknown as VideoS3Service,
       mockVideoService as unknown as VideoService,
+      mockVideoQueue as never,
     );
 
     // 임시 디렉토리 정리 체크(초반)에는 false를, ffmpeg 산출물 존재 체크(후반)에는
@@ -106,29 +108,37 @@ describe('VideoProcessingProcessor', () => {
     expect(mockVideoService.processVideoSegmentWithAI).not.toHaveBeenCalled();
   });
 
-  it('runs AI processing and forwards emotions to the diary generator when aiProcessingEnabled is true', async () => {
+  // 회귀 테스트: FFmpeg 병합(CPU 바운드)과 Lambda 분석(I/O 바운드)을 같은 job으로
+  // 묶으면 analyze-segment 쪽의 더 높은 concurrency를 못 써서 전체가 FFmpeg
+  // 한계에 끌려간다 — merge-video는 병합/업로드만 하고, AI 분석은 별도
+  // analyze-segment job으로 큐에 다시 넣어야 한다(handleSegmentAnalysis가 따로 처리).
+  it('enqueues a separate analyze-segment job instead of calling AI processing directly when aiProcessingEnabled is true', async () => {
     const job = buildJob();
     mockVideoS3Service.uploadVideoSegment.mockResolvedValue('https://bucket.s3.amazonaws.com/video.mp4');
     mockVideoService.getActiveStream.mockReturnValue({ aiProcessingEnabled: true });
-    mockVideoService.processVideoSegmentWithAI.mockResolvedValue({ emotions: [{ type: 'happiness', score: 0.9 }] });
 
     await processor.handleVideoMerge(job);
 
-    expect(mockVideoService.generateRealtimeDiaryFromEmotion).toHaveBeenCalledWith(
-      'session-1',
-      [{ type: 'happiness', score: 0.9 }],
+    expect(mockVideoService.processVideoSegmentWithAI).not.toHaveBeenCalled();
+    expect(mockVideoQueue.add).toHaveBeenCalledWith(
+      'analyze-segment',
+      expect.objectContaining({
+        sessionId: 'session-1',
+        videoUrl: 'https://bucket.s3.amazonaws.com/video.mp4',
+        segmentNumber: 1,
+      }),
+      expect.objectContaining({ attempts: 1 }),
     );
   });
 
-  it('still returns success when AI processing fails (video upload already succeeded)', async () => {
+  it('does not enqueue an analyze-segment job when aiProcessingEnabled is false', async () => {
     const job = buildJob();
     mockVideoS3Service.uploadVideoSegment.mockResolvedValue('https://bucket.s3.amazonaws.com/video.mp4');
-    mockVideoService.getActiveStream.mockReturnValue({ aiProcessingEnabled: true });
-    mockVideoService.processVideoSegmentWithAI.mockRejectedValue(new Error('AI down'));
+    mockVideoService.getActiveStream.mockReturnValue({ aiProcessingEnabled: false });
 
-    const result = await processor.handleVideoMerge(job);
+    await processor.handleVideoMerge(job);
 
-    expect(result).toEqual({ success: true, videoUrl: 'https://bucket.s3.amazonaws.com/video.mp4' });
+    expect(mockVideoQueue.add).not.toHaveBeenCalled();
   });
 
   it('throws when ffmpeg does not produce an output file', async () => {
@@ -136,5 +146,62 @@ describe('VideoProcessingProcessor', () => {
     mockedFs.existsSync.mockReturnValue(false);
 
     await expect(processor.handleVideoMerge(job)).rejects.toThrow('FFmpeg로 영상 파일이 생성되지 않았습니다');
+  });
+
+  describe('handleSegmentAnalysis', () => {
+    function buildAnalysisJob(): Job<never> {
+      return {
+        data: {
+          sessionId: 'session-1',
+          videoUrl: 'https://bucket.s3.amazonaws.com/video.mp4',
+          segmentNumber: 1,
+          startTimestamp: 1000,
+          endTimestamp: 2000,
+        },
+        attemptsMade: 1,
+        opts: { attempts: 1 },
+      } as unknown as Job<never>;
+    }
+
+    it('forwards detected emotions to the realtime diary generator', async () => {
+      mockVideoService.processVideoSegmentWithAI.mockResolvedValue({ emotions: [{ type: 'happiness', score: 0.9 }] });
+
+      const result = await processor.handleSegmentAnalysis(buildAnalysisJob());
+
+      expect(mockVideoService.generateRealtimeDiaryFromEmotion).toHaveBeenCalledWith(
+        'session-1',
+        [{ type: 'happiness', score: 0.9 }],
+      );
+      expect(result).toEqual({ success: true });
+    });
+
+    it('skips diary generation when no emotions are returned', async () => {
+      mockVideoService.processVideoSegmentWithAI.mockResolvedValue({ emotions: [] });
+
+      await processor.handleSegmentAnalysis(buildAnalysisJob());
+
+      expect(mockVideoService.generateRealtimeDiaryFromEmotion).not.toHaveBeenCalled();
+    });
+
+    it('rethrows when AI processing fails (video upload already succeeded independently)', async () => {
+      mockVideoService.processVideoSegmentWithAI.mockRejectedValue(new Error('AI down'));
+
+      await expect(processor.handleSegmentAnalysis(buildAnalysisJob())).rejects.toThrow('AI down');
+      expect(mockVideoService.generateRealtimeDiaryFromEmotion).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('handleFailed / handleStalled', () => {
+    it('logs the job name, session, and segment on final failure', () => {
+      const job = { name: 'analyze-segment', data: { sessionId: 's1', segmentNumber: 3 }, attemptsMade: 1, opts: { attempts: 1 } } as unknown as Job<never>;
+
+      expect(() => processor.handleFailed(job, new Error('boom'))).not.toThrow();
+    });
+
+    it('logs a warning when a job stalls', () => {
+      const job = { name: 'merge-video', data: { sessionId: 's1', segmentNumber: 2 } } as unknown as Job<never>;
+
+      expect(() => processor.handleStalled(job)).not.toThrow();
+    });
   });
 });

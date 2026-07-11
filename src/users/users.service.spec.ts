@@ -219,6 +219,30 @@ describe('UsersService', () => {
 
       expect(result.data.profileImage).toBe('https://defaultImage.png');
     });
+
+    // 회귀 테스트: 계정(User/LocalAuth)은 트랜잭션으로 이미 커밋된 뒤라, 인증 메일
+    // 발송만 실패해도 가입 자체를 실패시키면 안 된다 — 안 그러면 계정은 생겼는데
+    // 클라이언트는 500을 받고, 같은 이메일로 재시도하면 "이미 존재하는 사용자"로
+    // 막혀버리는 복구 불가능한 상태가 된다.
+    it('still returns success when sending the verification email fails', async () => {
+      mockUsersRepository.findUserByEmail.mockResolvedValue(null);
+      mockUsersRepository.createUser.mockResolvedValue({
+        id: faker.string.uuid(),
+        email: localUserDto.email,
+        name: localUserDto.name,
+        profileImage: 'https://defaultImage.png',
+      });
+      jest
+        .spyOn(usersService as any, 'sendEmailVerificationCode')
+        .mockRejectedValue(new Error('SMTP down'));
+
+      const result = await usersService.createUser(localUserDto, undefined, {
+        password: localUserDto.password,
+      });
+
+      expect(result.success).toBe(true);
+      expect(result.data.email).toBe(localUserDto.email);
+    });
   });
 
   describe('updateUser', () => {

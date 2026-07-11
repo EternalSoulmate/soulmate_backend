@@ -9,16 +9,17 @@ import {
   OnGatewayInit,
   WsException,
 } from '@nestjs/websockets';
-import { Server, Socket } from 'socket.io';
+import { Namespace, Socket } from 'socket.io';
 import { DefaultEventsMap } from 'socket.io/dist/typed-events';
 import { Logger, UsePipes, UseFilters, ValidationPipe, ValidationError } from '@nestjs/common';
-import { VideoService } from './video.service';
+import { OnEvent } from '@nestjs/event-emitter';
+import { VideoService, VideoStreamQueuedException } from './video.service';
 import {
   StartVideoStreamDto,
   VideoFrameDto,
   StopVideoStreamDto,
 } from './dto/video.dto';
-import { VideoStreamStatus } from './type/video.types';
+import { VideoStreamStatus, VideoMetadata } from './type/video.types';
 import { AudioFrameDto } from './dto/video.dto';
 import { IJwtService } from '../../auth/service/auth.service.interface';
 import { Inject } from '@nestjs/common';
@@ -54,8 +55,12 @@ export function formatValidationErrors(errors: ValidationError[]): string {
 }))
 @UseFilters(new WsValidationExceptionFilter())
 export class VideoGateway implements OnGatewayConnection, OnGatewayDisconnect, OnGatewayInit {
+  // @WebSocketGateway({ namespace: '/video' })이므로 런타임에는 전체 Server가 아니라
+  // 이 네임스페이스의 Namespace 인스턴스가 주입된다. Server로 타입을 잡으면
+  // server.sockets가 (진짜 커넥션 Map이 아니라) 기본 "/" 네임스페이스 접근자로
+  // 잘못 추론돼 .get() 같은 Map 메서드가 타입 에러로 막힌다.
   @WebSocketServer()
-  public server!: Server; 
+  public server!: Namespace;
 
   private readonly logger = new Logger(VideoGateway.name);
 
@@ -72,7 +77,7 @@ export class VideoGateway implements OnGatewayConnection, OnGatewayDisconnect, O
     @Inject('IJwtService') private readonly jwtService: IJwtService,
   ) {}
 
-  afterInit(server: Server) {
+  afterInit(server: Namespace) {
     this.server = server;
     this.logger.log('Video Gateway initialized');
     this.startConnectionMonitoring();
@@ -178,7 +183,7 @@ export class VideoGateway implements OnGatewayConnection, OnGatewayDisconnect, O
         return;
       }
 
-      const metadata = await this.videoService.startVideoStream(startStreamDto);
+      const metadata = await this.videoService.startVideoStream(startStreamDto, client.id);
       this.clientSessions.set(client.id, startStreamDto.sessionId);
 
       client.join(startStreamDto.sessionId);
@@ -195,12 +200,59 @@ export class VideoGateway implements OnGatewayConnection, OnGatewayDisconnect, O
       });
 
     } catch (error) {
+      // 대기열에 등록된 상황은 실패가 아니라 "대기 중"이므로 별도 이벤트로 구분해서
+      // 보낸다 — video-stream-error로 뭉뚱그리면 클라이언트가 "가입 실패했다"로
+      // 오해하고 재시도 UX를 잘못 그릴 수 있다. 실제로 대기열 처리 결과(시작/실패)는
+      // handleQueuedSessionStarted/handleQueuedSessionFailed가 나중에 다시 알려준다.
+      if (error instanceof VideoStreamQueuedException) {
+        client.emit('video-stream-queued', {
+          sessionId: startStreamDto.sessionId,
+          queuePosition: error.queuePosition,
+        });
+        this.logger.log(`영상 스트림 대기열 등록: ${startStreamDto.sessionId} (순위: ${error.queuePosition})`);
+        return;
+      }
+
       client.emit('video-stream-error', {
         sessionId: startStreamDto.sessionId,
         error: error instanceof Error ? error.message : '알 수 없는 오류가 발생했습니다.',
       });
       this.logger.error(`영상 스트림 시작 실패: ${error}`);
     }
+  }
+
+  // 대기열에서 자리가 나서 세션이 실제로 시작됐을 때, 원래 요청했던 소켓에게
+  // video-stream-started를 다시 보내고 clientSessions를 등록한다 — 이게 없으면
+  // 클라이언트는 자기 세션이 시작된 줄도 모르고, 이후 video-frame/stop-video-stream을
+  // 보내도 소유권 체크(clientSessions)에 걸려 전부 거부당한다.
+  @OnEvent('video.session.startedFromQueue')
+  handleQueuedSessionStarted(payload: { clientId: string; sessionId: string; metadata: VideoMetadata }) {
+    const client = this.server.sockets.get(payload.clientId);
+    if (!client) {
+      // 대기 중에 클라이언트가 이미 연결을 끊었다 — 서버에는 세션이 남아있으니 정리한다.
+      this.logger.warn(`대기열 세션(${payload.sessionId}) 시작 시점에 클라이언트(${payload.clientId})가 이미 연결 종료됨, 세션 정리`);
+      this.videoService
+        .stopVideoStream({ sessionId: payload.sessionId, userId: payload.metadata.userId })
+        .catch((error) => this.logger.error(`유령 세션 정리 실패 (${payload.sessionId}): ${error}`));
+      return;
+    }
+
+    this.clientSessions.set(payload.clientId, payload.sessionId);
+    client.join(payload.sessionId);
+    client.emit('video-stream-started', {
+      sessionId: payload.sessionId,
+      metadata: payload.metadata,
+      status: VideoStreamStatus.CONNECTED,
+    });
+  }
+
+  @OnEvent('video.session.failedFromQueue')
+  handleQueuedSessionFailed(payload: { clientId: string; sessionId: string; error: string }) {
+    const client = this.server.sockets.get(payload.clientId);
+    client?.emit('video-stream-error', {
+      sessionId: payload.sessionId,
+      error: payload.error,
+    });
   }
 
   @SubscribeMessage('audio-frame')

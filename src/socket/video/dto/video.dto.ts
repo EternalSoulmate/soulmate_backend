@@ -35,6 +35,18 @@ export class AudioFrameDto {
   @IsString()
   @IsOptional()
     format?: string = 'webm'; // webm, mp3, wav 등
+
+  @IsString()
+  @IsOptional()
+    fileHash?: string; // SHA-256 hash for integrity verification
+
+  @IsString()
+  @IsOptional()
+    signature?: string; // HMAC signature for authentication
+
+  @IsString()
+  @IsOptional()
+    nonce?: string; // Nonce for replay attack prevention
 }
 
 export class StartVideoStreamDto {

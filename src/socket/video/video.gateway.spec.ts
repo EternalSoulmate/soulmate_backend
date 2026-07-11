@@ -1,5 +1,5 @@
 import { VideoGateway, formatValidationErrors } from './video.gateway';
-import { VideoService } from './video.service';
+import { VideoService, VideoStreamQueuedException } from './video.service';
 import { IJwtService } from '../../auth/service/auth.service.interface';
 import { VideoStreamStatus } from './type/video.types';
 import { ValidationError } from '@nestjs/common';
@@ -142,6 +142,74 @@ describe('VideoGateway', () => {
       await gateway.handleStartVideoStream({ sessionId: 's1', userId: 'user-1' } as never, client);
 
       expect((client as any).emit).toHaveBeenCalledWith('video-stream-error', expect.objectContaining({ error: '세션 한도 초과' }));
+    });
+
+    // 회귀 테스트: 대기열 등록은 실패가 아니라 대기 중이므로 video-stream-error가 아닌
+    // 별도 이벤트(video-stream-queued)로 알려야 한다.
+    it('emits video-stream-queued (not video-stream-error) when the service reports the session was queued', async () => {
+      const client = buildClient({ user: { id: 'user-1', type: 'access' } });
+      mockVideoService.startVideoStream.mockRejectedValue(new VideoStreamQueuedException(3));
+
+      await gateway.handleStartVideoStream({ sessionId: 's1', userId: 'user-1' } as never, client);
+
+      expect((client as any).emit).toHaveBeenCalledWith('video-stream-queued', { sessionId: 's1', queuePosition: 3 });
+      expect((client as any).emit).not.toHaveBeenCalledWith('video-stream-error', expect.anything());
+    });
+  });
+
+  describe('handleQueuedSessionStarted / handleQueuedSessionFailed (대기열 재알림)', () => {
+    it('notifies the original client and registers session ownership once a queued session actually starts', () => {
+      const client = buildClient({ user: { id: 'user-1', type: 'access' } });
+      (gateway as any).server = { sockets: new Map([['socket-1', client]]) };
+      const metadata = { sessionId: 's1', userId: 'user-1' };
+
+      gateway.handleQueuedSessionStarted({ clientId: 'socket-1', sessionId: 's1', metadata: metadata as never });
+
+      expect((client as any).join).toHaveBeenCalledWith('s1');
+      expect((client as any).emit).toHaveBeenCalledWith(
+        'video-stream-started',
+        expect.objectContaining({ sessionId: 's1', metadata, status: VideoStreamStatus.CONNECTED }),
+      );
+    });
+
+    it('cleans up the orphaned session when the originally-queued client already disconnected', () => {
+      (gateway as any).server = { sockets: new Map() };
+      mockVideoService.stopVideoStream.mockResolvedValue(undefined);
+      const metadata = { sessionId: 's1', userId: 'user-1' };
+
+      gateway.handleQueuedSessionStarted({ clientId: 'gone-socket', sessionId: 's1', metadata: metadata as never });
+
+      expect(mockVideoService.stopVideoStream).toHaveBeenCalledWith({ sessionId: 's1', userId: 'user-1' });
+    });
+
+    it('logs but does not throw when cleaning up an orphaned queued session itself fails', async () => {
+      (gateway as any).server = { sockets: new Map() };
+      mockVideoService.stopVideoStream.mockRejectedValue(new Error('cleanup failed'));
+      const metadata = { sessionId: 's1', userId: 'user-1' };
+
+      expect(() =>
+        gateway.handleQueuedSessionStarted({ clientId: 'gone-socket', sessionId: 's1', metadata: metadata as never }),
+      ).not.toThrow();
+      // stopVideoStream의 rejection이 처리될 microtask까지 흘려보낸다
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    it('notifies the original client when a queued session ultimately fails to start', () => {
+      const client = buildClient({ user: { id: 'user-1', type: 'access' } });
+      (gateway as any).server = { sockets: new Map([['socket-1', client]]) };
+
+      gateway.handleQueuedSessionFailed({ clientId: 'socket-1', sessionId: 's1', error: '대기열 세션 시작에 실패했습니다.' });
+
+      expect((client as any).emit).toHaveBeenCalledWith('video-stream-error', { sessionId: 's1', error: '대기열 세션 시작에 실패했습니다.' });
+    });
+
+    it('does not throw when the originally-queued client already disconnected before the failure notice', () => {
+      (gateway as any).server = { sockets: new Map() };
+
+      expect(() =>
+        gateway.handleQueuedSessionFailed({ clientId: 'gone-socket', sessionId: 's1', error: 'boom' }),
+      ).not.toThrow();
     });
   });
 

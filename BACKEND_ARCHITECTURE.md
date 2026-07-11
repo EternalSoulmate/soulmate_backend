@@ -1992,6 +1992,77 @@ private async throttleApiCall(): Promise<void> {
 ### B. 이 환경에서는 실제로 실행해볼 수 없는 것 (실제 배포/서비스 환경이 있어야 확인 가능)
 
 1. **실제 키로 외부 API 호출** — Gemini, 카카오/구글/애플 OAuth, AWS S3/Lambda, Google Cloud Speech-to-Text. 지금까지의 검증은 전부 mock 기반이고, 실제 자격증명으로 호출했을 때의 응답 스키마·레이턴시·요금·rate limit은 실제 배포 후에만 확인된다.
-2. **실제 동시접속 부하 상황** — `MAX_CONCURRENT_SESSIONS`(50), `MAX_REQUESTS_PER_SECOND`(500) 같은 임계값이 실제 서버 스펙에서 버티는지는 k6/Artillery 같은 부하 테스트 도구로, 그것도 실제(또는 실제에 가까운) 인프라 위에서만 확인 가능하다.
+2. **실제 서버 스펙에서의 부하** — 로컬 맥북 기준으로는 REST API(k6)와 영상 소켓 세션(자체 제작 socket.io-client 스크립트) 둘 다 1000 동시 수준까지 구조적 결함(누수/크래시/실패) 없이 확인했다(34.9 참고). 하지만 이건 "코드 구조상 문제가 없다"는 것이지 "실제 EC2 스펙에서 몇 명까지 버틴다"는 답은 아니다 — 로컬호스트 네트워크(레이턴시 0에 가까움)와 실제 인터넷 환경은 다르고, EC2 인스턴스 스펙(특히 vCPU 수, `VIDEO_MERGE_CONCURRENCY`와 직결)에 따라 실제 한계는 훨씬 낮아질 수 있다.
 3. **진짜 EC2에 배포해서 도는 걸 보는 것** — CI/CD 파이프라인 자체는 구성해뒀지만(Docker Hub 로그인, `DEPLOY_ENABLED` 게이팅), 실제 배포 대상 서버가 아직 없어 end-to-end로 한 번도 돌려본 적이 없다.
 4. **실제 모바일 클라이언트와의 연동** — 소켓 프로토콜, HMAC 서명 헤더, 재연결 시나리오 전부 서버 쪽 로직/테스트로만 검증했고, 실제 클라이언트가 이 계약을 정확히 지키며 통신하는지는 클라이언트-서버 통합 테스트가 있어야 확인된다.
+
+---
+
+## 34. 일곱 번째 세션 — 테스트 커버리지 90%대 진입, 부하 테스트로 잡은 실전 버그들, 영상 파이프라인 병렬화
+
+이 세션은 "배포 전 마지막 점검"으로 시작해서 세 갈래로 커졌다: (1) 유닛 테스트 커버리지를 80%대에서 90%대로 끌어올리는 작업, (2) 로컬에 실제 서버를 띄우고 k6/자체 제작 소켓 스크립트로 부하를 걸어 코드 리뷰만으로는 못 잡는 버그를 찾는 작업, (3) 그 과정에서 발견한 영상 처리 파이프라인의 구조적 병목(순차 처리) 해결. 이번 세션의 특징은 **"유닛 테스트로는 안 잡히고 실제로 트래픽을 흘려봐야만 드러나는 버그"를 다수 발견했다는 점**이다 — 아래 34.4~34.6이 전부 그런 사례다.
+
+### 34.1 테스트 커버리지 80.67% → 94%대
+
+`video.service.ts`(Lambda/STT 재시도 경로 포함), `video.gateway.ts`, `auth.guard.ts`/`auth.exception.ts`의 남은 분기를 채우고, `*.module.ts` 6개(Email/Security/Auth/Emotion/Diaries/Users)에 DI 그래프 검증 테스트를 추가했다. `VideoSocketModule`/`LlmModule`/`AppModule`/`DatabaseModule`은 실제 Postgres/Redis/Bull 연결이 필요해 유닛 테스트로 의미 있게 검증하기 어려워 제외했다(기존 `common/databases/**` 제외 관행과 동일 선상). `main.ts`/`*.d.ts`도 구조적으로 테스트 불가능한 부트스트랩/타입 선언 코드라 `collectCoverageFrom`에서 제외했다. 최종 592개 테스트, 94%대 커버리지.
+
+### 34.2 `video.service.ts` 리팩터링 — 재시도 로직 통합 + 세그먼트 인터벌 정책 분리
+
+`callSTTWithRetry`(STT)와 `callLambdaWithRetry`(Lambda)가 거의 동일한 지수/선형 백오프 재시도 로직을 각자 구현하고 있던 걸 `src/common/utils/retry.util.ts`의 `retryWithBackoff()` 하나로 통합했다(로그 메시지·백오프 공식은 원래 동작 그대로 보존, 기존 테스트 전부 무수정으로 통과). 또한 "최근 지연시간 이력을 보고 다음 세그먼트 업로드 인터벌을 결정하는" 로직을 `SegmentIntervalPolicy`라는 별도 클래스로 뽑아냈다 — 타이머/세션 Map 소유권(과거 동시성 버그가 있었던 부분, 30장 참고)은 `VideoService`에 그대로 남기고, 순수 결정 로직만 분리해 독립적으로 테스트 가능하게 만들었다(100% 커버리지).
+
+### 34.3 빌드 캐시 버그 — `deleteOutDir` + incremental tsbuildinfo 위치 불일치
+
+디버깅 과정에서 `dist`를 수동으로 지우고 다시 빌드했더니 **에러 없이 "성공"하면서 실제로는 아무 파일도 emit 안 되는** 현상을 발견했다. 원인: `tsconfig.json`의 `incremental: true` 캐시(`.tsbuildinfo`)가 기본적으로 프로젝트 루트에 생기는데, `nest-cli.json`의 `deleteOutDir: true`는 `dist`만 지우고 이 캐시 파일은 그대로 둔다. `dist`가 사라진 뒤에도 tsc는 캐시만 보고 "소스 안 바뀌었으니 이미 최신"이라 판단해 emit을 건너뛴다. `tsconfig.build.json`에 `tsBuildInfoFile: "./dist/.tsbuildinfo"`를 추가해 캐시를 `dist` 안으로 옮기니, `deleteOutDir`가 캐시까지 항상 같이 지워서 더 이상 어긋나지 않는다. "dist 수동 삭제 후 재빌드" 시나리오로 재현·검증까지 마쳤다. CI에는 이 캐시 파일이 커밋된 적 없어 영향 없었지만, 로컬/도커 빌드 환경에서는 언제든 터질 수 있던 잠재 버그였다.
+
+### 34.4 unhandled rejection이 서버 전체를 죽이던 크래시 — 부하 테스트로 발견
+
+STT 키가 없는 로컬 환경에서 오디오 프레임을 계속 보내며 부하를 걸던 중, Google Cloud Speech 클라이언트 라이브러리 내부(우리 코드의 try/catch 밖)에서 발생한 비동기 에러가 **처리되지 않은 Promise rejection**이 되어 Node 프로세스 전체를 즉시 종료시키는 걸 발견했다. `main.ts`에 `unhandledRejection`(로그만 남기고 프로세스는 살림 — 한 세션의 백그라운드 작업 실패 하나가 다른 모든 사용자의 활성 연결까지 끊는 걸 막기 위해)과 `uncaughtException`(로그 남기고 기존 graceful shutdown 절차를 태워서 최소한 깨끗하게 종료) 전역 핸들러를 추가했다. 부하 테스트를 다시 돌려 실제로 서버가 살아남는 것까지 확인했다.
+
+### 34.5 큐 대기 알림 누락 + S3 정리 실패가 대기열 처리를 막던 버그
+
+`VideoService.startVideoStream`이 `MAX_CONCURRENT_SESSIONS`를 넘으면 요청을 `waitingQueue`에 넣고 클라이언트에게 "대기열에 등록됨" 메시지를 **한 번만** 보낸 뒤, 나중에 자리가 나서 그 세션이 실제로 시작/실패해도 원래 요청했던 소켓에게 다시 알려주는 코드가 없었다(클라이언트는 영원히 결과를 모름). `VideoStreamQueuedException` 타입을 도입해 게이트웨이가 "대기 중"과 "진짜 에러"를 문자열 매칭이 아니라 타입으로 구분하게 하고, `EventEmitter2`로 큐 해결 시 원래 클라이언트에게 `video-stream-started`/`video-stream-error`를 재발송하도록 만들었다.
+
+이 기능을 실제 서버로 검증하는 과정에서 **더 근본적인 버그**를 하나 더 찾았다: `stopVideoStream`/`forceCleanupSession`이 `activeStreams`에서 세션을 이미 지운 뒤 마지막에 `videoS3Service.cleanupSessionFrames()`를 호출하는데, 이게 try/catch 없이 그대로 await되고 있어서 S3 정리가 실패하면(로컬처럼 자격증명 문제든, 실제 운영에서 일시적 네트워크 장애든) **그 뒤에 있던 `processWaitingQueue()` 호출 자체가 스킵**됐다 — 슬롯은 실제로 비었는데 대기열 처리가 안 되는 상태. 게다가 이 예외가 게이트웨이까지 전파되면 정상적으로 스트림을 끈 사용자에게도 `video-stream-stopped` 대신 `video-stream-error`가 나가는 이중 문제였다. S3 정리를 try/catch로 감싸 실패해도 로그만 남기고 계속 진행하도록 고쳤다. 대기열 알림 기능은 실제 서버로 "50개 세션 채우기 → 51번째 큐잉 → 하나 종료 → 큐에 있던 클라이언트가 진짜로 `video-stream-started` 받는지" 시나리오까지 라이브 검증했다.
+
+### 34.6 회원가입 시 이메일 발송 실패가 계정 생성 자체를 실패로 만들던 버그
+
+`UsersService.createUser`가 트랜잭션으로 User/LocalAuth를 커밋한 **뒤에** `sendEmailVerificationCode()`를 try/catch 없이 호출하고 있어서, 인증 메일 발송이 실패하면(로컬 부하 테스트 중 실제로 재현됨) 계정은 이미 DB에 만들어졌는데 API는 500을 반환했다 — 클라이언트는 "가입 실패"로 보지만 실제론 계정이 존재해서, 같은 이메일로 재시도하면 "이미 존재하는 사용자"로 막히는 복구 불가능한 상태가 됐다. 메일 발송을 try/catch로 감싸 실패해도 가입 자체는 성공시키도록 고쳤다(다른 곳의 degraded-mode 패턴과 동일한 원칙).
+
+### 34.7 영상/음성 프레임 재전송(replay) 공격 방어 — nonce/timestamp 실제 검증 추가
+
+`VideoFrameDto`가 `fileHash`/`signature`/`nonce` 필드를 받고 있었는데, `processVideoFrame`은 해시 무결성과 서명만 검증하고 **`nonce`(재전송 방지)와 `timestamp`(신선도)는 한 번도 검증하지 않고 있었다** — 캡처해둔 정상 서명 프레임을 그대로 재전송해도 서명 자체는 유효하니 계속 통과되는 상태였다. `CryptoService.validateTimestamp`/`validateNonce`(이미 구현돼 있었지만 이 경로에서는 미사용) 호출을 추가했다. 이어서 `AudioFrameDto`에는 애초에 이 보안 필드들 자체가 없었다는 걸 확인하고(오디오도 검증 대상이 맞다는 논의 끝에), `VideoFrameDto`와 완전히 동일한 필드/로직을 `processAudioFrame`에도 추가해 두 경로를 동등하게 맞췄다.
+
+검증 방법이 흥미로운데, 보안 체크에 걸린 프레임은 서버가 클라이언트에게 별도 에러 이벤트를 보내지 않고(현재 설계상) 조용히 버리기만 하므로, 실제 서버로 라이브 검증할 때 클라이언트 이벤트가 아니라 **서버 로그 파일**에 찍히는 검증 실패 메시지로 판정해야 했다(`test/load-test/verify-frame-security.mjs`). 이 과정에서 로그를 문자열로 디코딩한 뒤 바이트 오프셋으로 slice하면 한글 등 멀티바이트 문자 때문에 위치가 어긋나는 버그를 만나서, Buffer 상태에서 먼저 자르고 나중에 디코딩하도록 고쳤다. 최종적으로 변조된 해시/위조된 서명/오래된 timestamp/nonce 재사용 4가지 케이스 전부 video-frame과 audio-frame 양쪽에서 실제 서버로 확인했다.
+
+### 34.8 죽은 코드 및 작동하지 않던 보안 미들웨어 제거
+
+- `src/common/decorators/log.decorator.ts`(`LogMethod`): 자기 자신의 테스트 파일 말고는 실제 코드 어디에도 적용된 곳이 없는 완전한 죽은 코드라 삭제.
+- `src/common/security/security.middleware.ts`(`SecurityMiddleware`): REST API 전 라우트에 HMAC 서명 헤더(`x-signature`/`x-timestamp`/`x-nonce`)를 강제하도록 설계돼 있었는데, 실제로 테스트해보니 **어떤 라우트에도 전혀 적용되지 않고** 그냥 통과되고 있었다. 원인은 NestJS가 `forRoutes('*')`로 라우트별 미들웨어를 마운트하는 방식 때문에 Express가 매칭된 라우트 자체를 "마운트 지점"으로 소비해버려서, 미들웨어 안에서 보이는 `req.path`가 실제 요청 경로가 무엇이든 항상 `"/"`로 찍히는 것이었다(직접 로그를 찍어서 확인) — 제외 조건(`req.path === '/'`)에 모든 요청이 걸려 보안 체크 자체가 통째로 스킵되고 있었다. 게다가 이 검증이 원래 필요했던 대상은 REST API가 아니라 영상/음성 소켓 프레임 전송이었는데, Socket.IO는 Express 미들웨어 파이프라인을 아예 거치지 않으므로 이 미들웨어는 고쳐도 원래 목적을 달성할 수 없는 구조였다. 실제로 필요한 검증(해시/서명/nonce/timestamp)은 34.7에서 `VideoService`에 직접 구현했으므로, 이 미들웨어는 버그를 고치는 대신 완전히 제거했다(`main.ts`의 관련 CORS 허용 헤더도 같이 정리).
+
+### 34.9 부하 테스트 — REST API, 영상 소켓 세션, 1000 동시 수준까지
+
+`test/load-test/`에 재사용 가능한 스크립트들을 만들었다: `seed-users.mjs`(실제 `/users/local` + `/auth/login` API로 부하 테스트용 사용자 생성, 이메일 인증만 DB 직접 처리로 우회), `rest-api.k6.js`(k6 기반 REST API 부하), `video-socket.mjs`/`staged-ramp-test.mjs`(자체 제작 socket.io-client 기반 영상 세션 부하 — Artillery의 socket.io 플러그인이 deprecated + 구버전 의존이라 직접 제어 가능한 스크립트를 선택).
+
+REST API는 50 동시 사용자 기준 에러율 0%, p95 23ms. 영상 소켓 세션은 `MAX_CONCURRENT_SESSIONS`를 테스트용으로 크게 풀어둔 뒤(운영에서 설계된 제한이 아니라 진짜 구조적 한계를 보기 위해) 100 단위로 100→1000까지 단계적으로 올렸는데, **전 구간 연결/세션 시작 성공률 100%, 메모리도 요청 수에 비례해 완만히 증가(190MB→436MB)할 뿐 누수 패턴 없음**을 확인했다. 단, 이 테스트는 `aiProcessingEnabled: false`로 돌려 Lambda/S3/STT 등 외부 API 호출 경로는 의도적으로 제외했다 — 로컬에 그 키들이 없기도 하고, "소켓 연결·세션 관리·프레임 버퍼링" 구간과 "외부 API 호출" 구간은 성격이 완전히 달라서다. 그리고 이 결과는 로컬 맥북 + 로컬호스트 네트워크 기준이라, 실제 EC2 스펙에서의 한계를 보장하지 않는다(33.B.2 참고).
+
+### 34.10 영상 처리 파이프라인 병렬화 — FFmpeg 병합과 Lambda 분석 job 분리
+
+34.9의 부하 테스트는 AI 분석을 꺼둔 채로 진행했는데, 대화 중 "AI 분석 결과를 사용자에게 빠르게 줘야 하는데 동시 사용자가 늘면 지연이 심해지지 않겠냐"는 질문에서 실제 병목을 찾았다. `video-processing.processor.ts`의 `@Process('merge-video')`가 concurrency 옵션 없이(Bull 기본값 1) FFmpeg 병합 → S3 업로드 → Lambda 호출까지 전부 **하나의 job**으로 순차 처리하고 있었다 — 세션 수와 무관하게 전체 애플리케이션에서 세그먼트 처리가 한 번에 하나씩만 진행되는 구조였다. 세그먼트는 세션당 기본 5초마다 하나씩 생성되는데(`SegmentIntervalPolicy`), 동시 사용자가 조금만 늘어도 "생산 속도 > 처리 속도"가 되어 대기열이 계속 쌓이고, 뒤에 통화한 사용자일수록 AI 결과를 점점 늦게 받는 구조였다.
+
+근본 원인은 성격이 다른 두 작업이 한 job에 묶여있었다는 것: FFmpeg 병합은 CPU 바운드라 서버 코어 수 이상으로 병렬화해봤자 서로 자원만 뺏어먹지만, Lambda 호출은 네트워크 응답을 기다리는 I/O 바운드라 서버 CPU를 거의 안 쓰고 AWS Lambda 계정 동시실행 한도(기본 1000)까지 훨씬 자유롭게 병렬화할 수 있다. 하나로 묶여있으면 concurrency를 아무리 올려도 CPU가 무거운 FFmpeg 쪽 한계에 전체가 끌려간다.
+
+`merge-video`(FFmpeg 병합 + S3 업로드만, `concurrency: VIDEO_MERGE_CONCURRENCY` 기본 2)와 `analyze-segment`(Lambda 호출 + 실시간 일기 생성, `concurrency: VIDEO_ANALYZE_CONCURRENCY` 기본 20)로 job을 분리했다 — 같은 Bull 큐(`video-processing`) 안에서 NestJS `@Process({name, concurrency})` 데코레이터로 job 이름별 concurrency를 따로 지정할 수 있어 별도 큐/모듈 변경 없이 가능했다. `merge-video`가 끝나면 (AI 처리가 켜져 있을 때만) `analyze-segment` job을 큐에 새로 등록하는 방식. 실 운영 시 `VIDEO_MERGE_CONCURRENCY`는 EC2 vCPU 수에 맞추고, `VIDEO_ANALYZE_CONCURRENCY`는 Lambda 동시실행 한도를 보며 조절하면 된다.
+
+### 34.11 전부 다시 검증
+
+`tsc --noEmit`, `eslint`, 전체 유닛 테스트(603개, 커버리지 94%대), `npm run build`, 그리고 실제 Postgres/Redis 컨테이너에 붙여서: 마이그레이션 자동 적용 → 프로덕션 빌드 → 컨테이너 부팅 → `/health` 200 확인 → REST API 부하 테스트 → 영상 소켓 부하 테스트(100~1000단계) → 대기열 알림/프레임 보안 라이브 검증까지 전부 실제로 돌려서 확인했다. e2e 스펙(`test/e2e/`)도 별도로 재확인 — 그 과정에서 `app.e2e-spec.ts`가 `AppModule` 전체를 import하다가 `VideoSocketModule`↔`LlmModule`의 순환 `forwardRef`를 `@nestjs/testing`의 `TestingModule.compile()`이 무한 재귀로 못 풀어내는(실제 `NestFactory.create()` 부팅에서는 문제없음 — 테스트 모듈 컴파일 경로에서만 발생) 사전부터 있던 버그를 발견해, 이 테스트에 필요한 `AppController`/`AppService`만 최소로 구성하도록 고쳤다.
+
+### 34.12 5000~15000 규모 부하 테스트 — 클라이언트 병목을 넘어서다가 실제 프로덕션 버그를 하나 더 찾다
+
+34.9의 1000단계 테스트 이후 "얼마나 더 올려야 진짜로 무너지는지" 보기 위해 규모를 더 키웠다. 단일 Node 프로세스 스크립트(`staged-ramp-test.mjs`)로 2000→10000까지 올려보니 2000까지는 100% 성공했지만 3000부터 성공률이 떨어지기 시작했다(3000: 81%, 7000: 58%). 그런데 서버 프로세스는 이 구간 내내 한 번도 죽지 않았고 크래시/EMFILE 흔적도 없었다 — 그래서 이게 "서버의 한계"가 아니라 "테스트 스크립트(클라이언트) 자체의 한계"라고 의심하고, `child_process.fork()`로 CPU 코어 수만큼(8개) 워커 프로세스를 띄워 부하 생성 자체를 분산하는 `staged-ramp-test-clustered.mjs`/`ramp-worker.mjs`를 새로 만들었다. 5000단계에서 성공률이 68%(단일 프로세스 추정치) → 85.1%로 뛰어올라 가설이 맞았음을 확인했다.
+
+하지만 10000단계에서 성공률이 85%→8.2%로 급락했다. 원인을 조사하며 `netstat -an`으로 확인해보니: 이 macOS의 임시 포트(ephemeral port) 범위가 `49152~65535`(총 16,384개)뿐인데, 직전 5000단계에서 끊은 소켓 1,388개가 아직 `TIME_WAIT` 상태로 남아 포트를 붙잡고 있었다. 로컬호스트에서 로컬호스트로 셀프 테스트를 하면 클라이언트(8개 워커 전부 포함)가 전부 같은 OS의 임시 포트 풀을 나눠 쓰게 되는데, 그 풀 자체가 수만 개 규모의 동시 연결을 감당하기엔 너무 작았던 것이다. 15000단계도 마찬가지(9.1%)로, 이건 **"소울메이트 서버가 1만 명 근처에서 무너진다"가 아니라 "로컬 자체 테스트 방법론의 한계"**라는 결론을 내렸다 — 실제 서비스에서는 사용자들이 전부 다른 IP에서 접속하므로 이 특정 포트 고갈 현상 자체가 발생하지 않는다(서버는 리스닝 포트 하나만 쓰고, 클라이언트별 IP+포트 조합이 겹치지 않기 때문).
+
+그런데 이 조사 과정에서 **로컬 테스트 아티팩트가 아니라 실제 프로덕션에도 해당하는 버그**를 하나 발견했다: `video.service.ts`의 `callLambdaWithRetry`가 기본 `axios.post()`를 그대로 쓰고 있었는데, Node의 `http`/`https` 글로벌 에이전트는 `keepAlive`가 기본으로 꺼져있다 — 즉 세그먼트마다(세션당 몇 초 간격으로 반복) Lambda를 호출할 때마다 매번 새 TCP+TLS 연결을 맺고, 응답을 받자마자 닫아서 `TIME_WAIT`으로 흘려보내고 있었다. 동시 세션이 많아지면 **서버 자신이 Lambda로 나가는 outbound 연결 때문에** 방금 로컬 테스트에서 재현한 것과 똑같은 방식으로 서버의 임시 포트가 소진될 수 있는 구조였다. `axios.create({ httpsAgent: new https.Agent({ keepAlive: true, maxSockets: 50 }) })`로 만든 재사용 가능한 인스턴스로 교체해서 연결을 재사용하도록 고쳤다(S3 쪽은 AWS SDK v3의 `S3Client`를 싱글턴으로 재사용하고 있고 v3의 기본 HTTP 핸들러가 keep-alive를 쓰므로 이미 안전했음을 확인).
+
+`tsc`/`eslint`/전체 테스트(603개)/`npm run build`까지 재검증 완료.

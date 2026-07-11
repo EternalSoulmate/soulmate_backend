@@ -164,7 +164,17 @@ export class UsersService extends BaseService<User> {
       },
     );
 
-    await this.sendEmailVerificationCode(createdUser.email);
+    // 계정(User/LocalAuth 또는 SocialAuth)은 이미 트랜잭션으로 커밋된 뒤다 —
+    // 인증 메일 발송 자체가 실패해도(메일 서버 장애 등) 여기서 그대로 던지면
+    // 계정은 이미 생겼는데 클라이언트는 "가입 실패(500)"로 보고, 같은 이메일로
+    // 재시도하면 "이미 존재하는 사용자"로 막히는 복구 불가능한 상태가 된다.
+    // 실패해도 가입 자체는 성공시키고, 사용자는 /users/email 인증코드 재발급으로
+    // 복구할 수 있게 한다.
+    try {
+      await this.sendEmailVerificationCode(createdUser.email);
+    } catch (error) {
+      this.logError(`인증 메일 발송 실패 (가입은 계속 진행): ${error}`);
+    }
 
     this.logDebug(`User created successfully: ${createdUser.id}`);
     return {

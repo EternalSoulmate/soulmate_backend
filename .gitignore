@@ -61,3 +61,7 @@ public/*.pth
 *.pth
 
 responsive-ray-476506-p5-1e58509091ca.json
+
+# load-test로 생성되는 사용자 JWT 토큰 목록 — 재생성 가능한 산출물이고
+# accessToken이 들어있어 커밋하면 안 된다.
+/test/load-test/users.json

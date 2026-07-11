@@ -43,6 +43,11 @@ export class VideoS3Service {
         Key: key,
         Body: videoBuffer,
         ContentType: `video/${format}`,
+        // AWS SDK가 업로드 전 클라이언트 쪽에서 체크섬을 계산해 같이 보내고,
+        // S3가 서버에서 받은 바이트로 직접 재계산해서 비교한다 — 안 맞으면
+        // 업로드 자체가 실패한다. 전송 중 손상을 우리가 따로 해시 대조 코드를
+        // 짜지 않고도 S3가 잡아주는 표준적인 방법.
+        ChecksumAlgorithm: 'SHA256',
         Metadata: {
           sessionId: sessionId,
           segmentNumber: segmentNumber.toString(),
@@ -82,6 +87,7 @@ export class VideoS3Service {
         Key: key,
         Body: frameBuffer,
         ContentType: 'image/jpeg',
+        ChecksumAlgorithm: 'SHA256',
         Metadata: {
           sessionId: sessionId,
           frameId: frameId,

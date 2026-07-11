@@ -61,7 +61,7 @@ async function bootstrap() {
     origin: corsOrigin,
     methods: 'GET,HEAD,PUT,PATCH,POST,DELETE,OPTIONS',
     credentials: true,
-    allowedHeaders: ['Content-Type', 'Authorization', 'X-Signature', 'X-Timestamp', 'X-Nonce'],
+    allowedHeaders: ['Content-Type', 'Authorization'],
     exposedHeaders: ['Content-Type', 'Authorization'],
     maxAge: 86400, // 24 hours
   });
@@ -139,6 +139,23 @@ async function bootstrap() {
 
   process.on('SIGTERM', () => gracefulShutdown('SIGTERM'));
   process.on('SIGINT', () => gracefulShutdown('SIGINT'));
+
+  // 처리되지 않은 Promise rejection은(예: STT/Lambda 등 외부 API 클라이언트 라이브러리
+  // 내부에서 우리 코드의 try/catch 밖에서 발생하는 경우) Node 20+에서 기본적으로
+  // 프로세스 전체를 즉시 종료시킨다 — 한 세션의 백그라운드 작업 실패 하나가 다른 모든
+  // 사용자의 활성 연결까지 통째로 끊어버리는 전면 장애가 된다. 로그만 남기고 프로세스는
+  // 계속 살려서, 그 요청/세션만 실패로 끝나도록 한다.
+  process.on('unhandledRejection', (reason) => {
+    console.error('Unhandled Promise Rejection:', reason);
+  });
+
+  // uncaughtException은 프로세스가 이미 알 수 없는 상태일 수 있어(Node 공식 권장사항)
+  // 계속 실행하는 대신, 이미 있는 graceful shutdown 절차(활성 세션 정리 후 종료)를 태워서
+  // 최소한 깨끗하게 내려가게 한다 — 프로세스 매니저/Docker restart:always가 재기동을 맡는다.
+  process.on('uncaughtException', (error) => {
+    console.error('Uncaught Exception:', error);
+    gracefulShutdown('uncaughtException');
+  });
 }
 
 bootstrap().catch((error) => {

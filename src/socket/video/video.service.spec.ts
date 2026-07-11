@@ -13,8 +13,31 @@ import { CryptoService } from '../../common/security/crypto.service';
 import { EmotionType } from '../../common/databases/postgre/entity/diary.entity';
 import { SegmentIntervalPolicy } from './segment-interval.policy';
 
-jest.mock('axios');
-const mockedAxios = axios as jest.Mocked<typeof axios>;
+// video.service.ts는 이제 axios.post를 직접 안 부르고 axios.create(...)로 만든
+// keep-alive 인스턴스를 통해 부른다(34.12 — outbound 연결 재사용 위한 변경). 그냥
+// jest.mock('axios')로 자동 모킹하면 create()가 기본적으로 undefined를 반환해서
+// video.service.ts의 모듈 최상단 axios.create(...) 호출이 깨진다 — create()가
+// 실제로 사용 가능한 mock 인스턴스를 반환하도록 직접 팩토리를 정의하고, 그 인스턴스의
+// post가 곧 axios.post와 같은 mock 함수를 가리키게 해서 기존 테스트의
+// mockedAxios.post 참조가 그대로 유효하게 만든다.
+jest.mock('axios', () => {
+  const post = jest.fn();
+  const isAxiosError = jest.fn();
+  const instance = { post };
+  return {
+    __esModule: true,
+    default: {
+      post,
+      isAxiosError,
+      create: jest.fn(() => instance),
+    },
+  };
+});
+const mockedAxios = axios as unknown as {
+  post: jest.Mock;
+  isAxiosError: jest.Mock;
+  create: jest.Mock;
+};
 
 describe('VideoService (core logic)', () => {
   let service: VideoService;
@@ -34,6 +57,8 @@ describe('VideoService (core logic)', () => {
   const mockCryptoService = {
     calculateHash: jest.fn(),
     verifySignature: jest.fn(),
+    validateTimestamp: jest.fn(),
+    validateNonce: jest.fn(),
   };
 
   beforeAll(() => {
@@ -47,6 +72,8 @@ describe('VideoService (core logic)', () => {
 
   beforeEach(async () => {
     jest.clearAllMocks();
+    mockCryptoService.validateTimestamp.mockReturnValue(true);
+    mockCryptoService.validateNonce.mockResolvedValue(true);
 
     const moduleRef: TestingModule = await Test.createTestingModule({
       providers: [
@@ -247,13 +274,13 @@ describe('VideoService (core logic)', () => {
 
     it('throws when required parameters are missing', async () => {
       await expect(
-        service.startVideoStream({ sessionId: '', userId: 'u1', quality } as never),
+        service.startVideoStream({ sessionId: '', userId: 'u1', quality } as never, 'client-1'),
       ).rejects.toThrow('필수 파라미터가 누락되었습니다');
     });
 
     it('throws when the sessionId contains characters outside [a-zA-Z0-9-_] (injection guard)', async () => {
       await expect(
-        service.startVideoStream({ sessionId: 'bad/id;drop', userId: 'u1', quality } as never),
+        service.startVideoStream({ sessionId: 'bad/id;drop', userId: 'u1', quality } as never, 'client-1'),
       ).rejects.toThrow('유효하지 않은 세션 ID 형식');
     });
 
@@ -261,7 +288,7 @@ describe('VideoService (core logic)', () => {
       (service as any).activeStreams.set('dup', { sessionId: 'dup' });
 
       await expect(
-        service.startVideoStream({ sessionId: 'dup', userId: 'u1', quality } as never),
+        service.startVideoStream({ sessionId: 'dup', userId: 'u1', quality } as never, 'client-1'),
       ).rejects.toThrow('이미 사용 중인 세션 ID');
     });
 
@@ -271,7 +298,7 @@ describe('VideoService (core logic)', () => {
       }
 
       await expect(
-        service.startVideoStream({ sessionId: 'overflow', userId: 'u1', quality } as never),
+        service.startVideoStream({ sessionId: 'overflow', userId: 'u1', quality } as never, 'client-1'),
       ).rejects.toThrow('대기열에 등록되었습니다');
       expect((service as any).waitingQueue).toHaveLength(1);
     });
@@ -285,12 +312,12 @@ describe('VideoService (core logic)', () => {
       }
 
       await expect(
-        service.startVideoStream({ sessionId: 'overflow2', userId: 'u1', quality } as never),
+        service.startVideoStream({ sessionId: 'overflow2', userId: 'u1', quality } as never, 'client-1'),
       ).rejects.toThrow('대기열이 가득 찼습니다');
     });
 
     it('starts the session with aiProcessingEnabled defaulting to true', async () => {
-      const metadata = await service.startVideoStream({ sessionId: 's1', userId: 'u1', quality } as never);
+      const metadata = await service.startVideoStream({ sessionId: 's1', userId: 'u1', quality } as never, 'client-1');
 
       expect(metadata.aiProcessingEnabled).toBe(true);
       expect((service as any).activeStreams.get('s1')).toBeDefined();
@@ -302,7 +329,7 @@ describe('VideoService (core logic)', () => {
         userId: 'u1',
         quality,
         aiProcessingEnabled: false,
-      } as never);
+      } as never, 'client-1');
 
       expect(metadata.aiProcessingEnabled).toBe(false);
     });
@@ -311,7 +338,7 @@ describe('VideoService (core logic)', () => {
       const startSessionTimeoutSpy = jest.spyOn(service as any, 'startSessionTimeout');
       const hugeDuration = (service as any).SESSION_TIMEOUT_MS * 100;
 
-      await service.startVideoStream({ sessionId: 's1', userId: 'u1', quality, maxDuration: hugeDuration } as never);
+      await service.startVideoStream({ sessionId: 's1', userId: 'u1', quality, maxDuration: hugeDuration } as never, 'client-1');
 
       expect(startSessionTimeoutSpy).toHaveBeenCalledWith('s1', (service as any).SESSION_TIMEOUT_MS);
     });
@@ -359,6 +386,25 @@ describe('VideoService (core logic)', () => {
       await service.stopVideoStream({ sessionId } as never);
 
       expect((service as any).activeStreams.has(sessionId)).toBe(false);
+    });
+
+    // 회귀 테스트: S3 정리 실패가 (1) stopVideoStream 자체를 실패시켜 게이트웨이가
+    // video-stream-stopped 대신 video-stream-error를 보내게 만들거나, (2) 이미 자리가
+    // 빈 세션에 대한 processWaitingQueue() 호출을 스킵시키면 안 된다. 실제 부하
+    // 테스트(test/load-test/verify-queue-notification.mjs)에서 S3 자격증명 문제로
+    // 이 두 가지가 동시에 재현된 적이 있다.
+    it('does not throw and still processes the waiting queue when S3 cleanup fails', async () => {
+      const sessionId = 'session-1';
+      (service as any).activeStreams.set(sessionId, { sessionId, userId: 'user-1' });
+      jest.spyOn(service as any, 'createAndUploadVideoSegment').mockResolvedValue(undefined);
+      jest.spyOn(service as any, 'generateAndSaveFinalDiary').mockResolvedValue(undefined);
+      mockVideoS3Service.cleanupSessionFrames.mockRejectedValueOnce(new Error('s3 down'));
+      const processWaitingQueueSpy = jest.spyOn(service as any, 'processWaitingQueue');
+
+      await expect(service.stopVideoStream({ sessionId } as never)).resolves.toBeUndefined();
+
+      expect((service as any).activeStreams.has(sessionId)).toBe(false);
+      expect(processWaitingQueueSpy).toHaveBeenCalled();
     });
   });
 
@@ -432,6 +478,41 @@ describe('VideoService (core logic)', () => {
       await service.processVideoFrame({ ...baseDto, signature: 'sig', nonce: 'nonce' } as never);
 
       expect((service as any).frameBuffer.get('s1')).toHaveLength(0);
+    });
+
+    // 회귀 테스트: 서명이 유효해도 timestamp가 오래됐거나 nonce가 재사용됐으면
+    // 재전송 공격일 수 있으므로 거부해야 한다 — 서명 검증만으로는 이걸 못 잡는다.
+    it('rejects a signed frame with a stale timestamp (replay attack guard)', async () => {
+      mockCryptoService.verifySignature.mockReturnValue(true);
+      mockCryptoService.validateTimestamp.mockReturnValue(false);
+      (service as any).frameBuffer.set('s1', []);
+
+      await service.processVideoFrame({ ...baseDto, signature: 'sig', nonce: 'nonce' } as never);
+
+      expect((service as any).frameBuffer.get('s1')).toHaveLength(0);
+      expect(mockCryptoService.validateNonce).not.toHaveBeenCalled();
+    });
+
+    it('rejects a signed frame whose nonce was already used (replay attack guard)', async () => {
+      mockCryptoService.verifySignature.mockReturnValue(true);
+      mockCryptoService.validateTimestamp.mockReturnValue(true);
+      mockCryptoService.validateNonce.mockResolvedValue(false);
+      (service as any).frameBuffer.set('s1', []);
+
+      await service.processVideoFrame({ ...baseDto, signature: 'sig', nonce: 'nonce' } as never);
+
+      expect((service as any).frameBuffer.get('s1')).toHaveLength(0);
+    });
+
+    it('accepts a signed frame with a fresh timestamp and unused nonce', async () => {
+      mockCryptoService.verifySignature.mockReturnValue(true);
+      mockCryptoService.validateTimestamp.mockReturnValue(true);
+      mockCryptoService.validateNonce.mockResolvedValue(true);
+      (service as any).frameBuffer.set('s1', []);
+
+      await service.processVideoFrame({ ...baseDto, signature: 'sig', nonce: 'nonce' } as never);
+
+      expect((service as any).frameBuffer.get('s1')).toHaveLength(1);
     });
 
     it('buffers a valid frame and updates memory usage', async () => {
@@ -661,6 +742,20 @@ describe('VideoService (core logic)', () => {
       mockVideoS3Service.cleanupSessionFrames.mockRejectedValueOnce(new Error('s3 down'));
 
       await expect((service as any).forceCleanupSession(sessionId)).resolves.toBeUndefined();
+    });
+
+    // 회귀 테스트: S3 정리가 실패해도 processWaitingQueue()는 반드시 실행돼야 한다 —
+    // activeStreams에서는 이미 세션이 지워져 자리가 비었는데, S3 예외 때문에 이 호출이
+    // 스킵되면 대기 중인 다른 사용자가 자리가 났는데도 영원히 승격되지 못한다.
+    it('forceCleanupSession still processes the waiting queue when S3 cleanup fails', async () => {
+      const sessionId = 's1';
+      (service as any).activeStreams.set(sessionId, { sessionId });
+      mockVideoS3Service.cleanupSessionFrames.mockRejectedValueOnce(new Error('s3 down'));
+      const processWaitingQueueSpy = jest.spyOn(service as any, 'processWaitingQueue');
+
+      await (service as any).forceCleanupSession(sessionId);
+
+      expect(processWaitingQueueSpy).toHaveBeenCalled();
     });
 
     it('cleanupAllSessions force-cleans every active session', async () => {
@@ -921,6 +1016,71 @@ describe('VideoService (core logic)', () => {
       (service as any).sessionRequestCounts.set('s1', (service as any).MAX_REQUESTS_PER_SECOND);
 
       await expect(service.processAudioFrame(baseAudioDto as never)).resolves.toBeNull();
+    });
+
+    // processVideoFrame과 동일한 정책(해시 무결성 / 서명 / timestamp 신선도 / nonce
+    // 1회성)을 오디오 프레임에도 그대로 적용한다 — 아래 4개는 video-frame의
+    // 대응 테스트(rejects a frame whose calculated hash..., rejects a signed frame
+    // with a stale timestamp..., rejects a signed frame whose nonce was already used...,
+    // rejects a frame with an invalid signature)와 1:1로 대응한다.
+    describe('security checks (video-frame과 동일한 정책)', () => {
+      it('rejects an audio frame whose calculated hash does not match the provided fileHash', async () => {
+        (service as any).speechClient = { recognize: jest.fn() };
+        mockCryptoService.calculateHash.mockReturnValue('actual-hash');
+
+        const result = await service.processAudioFrame({ ...baseAudioDto, fileHash: 'expected-hash' } as never);
+
+        expect(result).toBeNull();
+        expect((service as any).speechClient.recognize).not.toHaveBeenCalled();
+      });
+
+      it('rejects an audio frame with an invalid signature', async () => {
+        (service as any).speechClient = { recognize: jest.fn() };
+        mockCryptoService.verifySignature.mockReturnValue(false);
+
+        const result = await service.processAudioFrame({ ...baseAudioDto, signature: 'sig', nonce: 'nonce' } as never);
+
+        expect(result).toBeNull();
+        expect((service as any).speechClient.recognize).not.toHaveBeenCalled();
+      });
+
+      it('rejects a signed audio frame with a stale timestamp (replay attack guard)', async () => {
+        (service as any).speechClient = { recognize: jest.fn() };
+        mockCryptoService.verifySignature.mockReturnValue(true);
+        mockCryptoService.validateTimestamp.mockReturnValue(false);
+
+        const result = await service.processAudioFrame({ ...baseAudioDto, signature: 'sig', nonce: 'nonce' } as never);
+
+        expect(result).toBeNull();
+        expect(mockCryptoService.validateNonce).not.toHaveBeenCalled();
+        expect((service as any).speechClient.recognize).not.toHaveBeenCalled();
+      });
+
+      it('rejects a signed audio frame whose nonce was already used (replay attack guard)', async () => {
+        (service as any).speechClient = { recognize: jest.fn() };
+        mockCryptoService.verifySignature.mockReturnValue(true);
+        mockCryptoService.validateTimestamp.mockReturnValue(true);
+        mockCryptoService.validateNonce.mockResolvedValue(false);
+
+        const result = await service.processAudioFrame({ ...baseAudioDto, signature: 'sig', nonce: 'nonce' } as never);
+
+        expect(result).toBeNull();
+        expect((service as any).speechClient.recognize).not.toHaveBeenCalled();
+      });
+
+      it('accepts a signed audio frame with a fresh timestamp and unused nonce and proceeds to STT', async () => {
+        (service as any).speechClient = {
+          recognize: jest.fn().mockResolvedValue([{ results: [{ alternatives: [{ transcript: '안녕' }] }] }]),
+        };
+        mockCryptoService.verifySignature.mockReturnValue(true);
+        mockCryptoService.validateTimestamp.mockReturnValue(true);
+        mockCryptoService.validateNonce.mockResolvedValue(true);
+
+        const result = await service.processAudioFrame({ ...baseAudioDto, signature: 'sig', nonce: 'nonce' } as never);
+
+        expect(result).toBe('안녕');
+        expect((service as any).speechClient.recognize).toHaveBeenCalled();
+      });
     });
 
     it('returns null when the STT call ultimately fails after retries are exhausted', async () => {
@@ -1215,7 +1375,7 @@ describe('VideoService (core logic)', () => {
     const quality = { width: 640, height: 480, frameRate: 30, bitrate: 1000 };
 
     it('forceCleanupSession clears the segment upload, rate-limit, and adaptive-segment intervals', async () => {
-      await service.startVideoStream({ sessionId: 's1', userId: 'u1', quality } as never);
+      await service.startVideoStream({ sessionId: 's1', userId: 'u1', quality } as never, 'client-1');
       expect((service as any).videoSegmentIntervals.has('s1')).toBe(true);
       expect((service as any).sessionRequestResetInterval.has('s1')).toBe(true);
       expect((service as any).sessionSegmentIntervals.has('s1')).toBe(true);
@@ -1228,7 +1388,7 @@ describe('VideoService (core logic)', () => {
     });
 
     it('stopVideoStream clears the segment upload, rate-limit, and adaptive-segment intervals', async () => {
-      await service.startVideoStream({ sessionId: 's1', userId: 'u1', quality } as never);
+      await service.startVideoStream({ sessionId: 's1', userId: 'u1', quality } as never, 'client-1');
       jest.spyOn(service as any, 'createAndUploadVideoSegment').mockResolvedValue(undefined);
       jest.spyOn(service as any, 'generateAndSaveFinalDiary').mockResolvedValue(undefined);
 

@@ -125,6 +125,9 @@ export interface WaitingQueueItem {
   timestamp: number;
   aiProcessingEnabled?: boolean;
   maxDuration?: number;
+  // 대기열에서 자리가 나서 세션이 실제로 시작(또는 최종 실패)됐을 때 원래 요청한
+  // 소켓에게 다시 알려주기 위해 필요하다 — 요청 당시의 소켓 연결 id.
+  clientId: string;
 }
 
 export interface SessionStatistics {

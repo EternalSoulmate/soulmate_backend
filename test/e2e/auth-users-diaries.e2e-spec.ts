@@ -2,11 +2,11 @@ import { Test, TestingModule } from '@nestjs/testing';
 import { INestApplication, ValidationPipe } from '@nestjs/common';
 import { ConfigModule } from '@nestjs/config';
 import * as request from 'supertest';
-import { DatabaseModule } from '../src/common/databases/database.module';
-import { AuthModule } from '../src/auth/auth.module';
-import { UsersModule } from '../src/users/users.module';
-import { DiariesModule } from '../src/diaries/diaries.module';
-import { EmailService } from '../src/common/email/email.service';
+import { DatabaseModule } from '../../src/common/databases/database.module';
+import { AuthModule } from '../../src/auth/auth.module';
+import { UsersModule } from '../../src/users/users.module';
+import { DiariesModule } from '../../src/diaries/diaries.module';
+import { EmailService } from '../../src/common/email/email.service';
 
 /**
  * 실제 Postgres/Redis 컨테이너에 대고 도는 e2e 테스트.

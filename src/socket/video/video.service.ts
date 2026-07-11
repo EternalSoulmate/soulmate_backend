@@ -30,6 +30,7 @@ import {
 } from './dto/video.dto';
 import { VideoS3Service } from '../../common/databases/s3/video-s3.service';
 import axios from 'axios';
+import { Agent as HttpsAgent } from 'https';
 import { LLMService } from '../llm/llm.service';
 import { DiariesService } from '../../diaries/diaries.service';
 import {
@@ -43,6 +44,28 @@ import { EventEmitter2 } from '@nestjs/event-emitter';
 import { getIntEnv } from '../../common/config/env.util';
 import { retryWithBackoff } from '../../common/utils/retry.util';
 import { SegmentIntervalPolicy } from './segment-interval.policy';
+
+// 대기열에 등록된 상황은 "실패"가 아니라 "대기 중" 상태다. 예전엔 이 경우도 그냥
+// Error를 던져서 게이트웨이가 에러 메시지 문자열(예: "대기열")을 검사해 구분해야
+//했는데, 메시지 문구가 바뀌면 조용히 깨지는 취약한 방식이었다. 타입으로 명확히
+// 구분해서 게이트웨이가 video-stream-error 대신 video-stream-queued를 보낼 수 있게 한다.
+export class VideoStreamQueuedException extends Error {
+  constructor(public readonly queuePosition: number) {
+    super(`현재 서버 사용량이 많습니다. 대기열에 등록되었습니다. 잠시 후 자동으로 시작됩니다. (대기 순위: ${queuePosition})`);
+    this.name = 'VideoStreamQueuedException';
+  }
+}
+
+// axios 기본 인스턴스는 Node의 http/https 글로벌 에이전트를 쓰는데, 이 에이전트는
+// keepAlive가 꺼져있는 게 기본값이다 — 즉 Lambda를 호출할 때마다 매번 새 TCP+TLS
+// 연결을 맺고, 응답을 받은 뒤 바로 닫아서 TIME_WAIT 상태로 흘려보낸다. 세그먼트마다
+// (세션당 몇 초에 한 번씩) 이 호출이 반복되므로, 동시 세션이 많아지면 서버 자신의
+// outbound 임시 포트가 TIME_WAIT 소켓들로 빠르게 소진될 수 있다(실제로 로컬
+// 부하테스트에서 클라이언트 쪽에 동일한 현상이 재현되어 발견함 — 34.12 참고).
+// keepAlive 에이전트로 연결을 재사용하면 이 문제가 사라진다.
+const lambdaHttpClient = axios.create({
+  httpsAgent: new HttpsAgent({ keepAlive: true, maxSockets: 50 }),
+});
 
 // --- ↓↓↓ [추가] LLM 문자열 -> DB Enum(숫자) 변환 맵 ↓↓↓ ---
 const emotionStringToEnumMap: { [key: string]: EmotionType } = {
@@ -181,6 +204,7 @@ export class VideoService implements OnModuleInit, OnModuleDestroy {
 
   async startVideoStream(
     startStreamDto: StartVideoStreamDto,
+    clientId: string,
   ): Promise<VideoMetadata> {
     const { sessionId, userId, quality, aiProcessingEnabled, maxDuration } = startStreamDto;
 
@@ -212,6 +236,7 @@ export class VideoService implements OnModuleInit, OnModuleDestroy {
         timestamp: Date.now(),
         aiProcessingEnabled,
         maxDuration,
+        clientId,
       });
 
       this.logger.log(`Session ${sessionId} added to waiting queue (Queue size: ${this.waitingQueue.length}/${this.MAX_QUEUE_SIZE})`);
@@ -219,7 +244,7 @@ export class VideoService implements OnModuleInit, OnModuleDestroy {
       // 대기열 처리 시작
       this.processWaitingQueue();
 
-      throw new Error(`현재 서버 사용량이 많습니다. 대기열에 등록되었습니다. 잠시 후 자동으로 시작됩니다. (대기 순위: ${this.waitingQueue.length})`);
+      throw new VideoStreamQueuedException(this.waitingQueue.length);
     }
 
     const metadata: VideoMetadata = {
@@ -269,12 +294,23 @@ export class VideoService implements OnModuleInit, OnModuleDestroy {
         try {
           this.logger.log(`Processing queued session: ${queuedSession.sessionId}`);
           // Remove from queue before starting to prevent duplicate processing
-          await this.startVideoStream({
+          const metadata = await this.startVideoStream(
+            {
+              sessionId: queuedSession.sessionId,
+              userId: queuedSession.userId,
+              quality: queuedSession.quality,
+              aiProcessingEnabled: queuedSession.aiProcessingEnabled,
+              maxDuration: queuedSession.maxDuration,
+            },
+            queuedSession.clientId,
+          );
+          // 대기열에서 자리가 나서 세션이 실제로 시작됐다는 걸 원래 요청했던 소켓에게
+          // 알려준다 — 게이트웨이가 clientId로 소켓을 찾아 video-stream-started를 emit하고
+          // clientSessions도 등록해야 이후 frame/stop 요청이 소유권 체크를 통과한다.
+          this.eventEmitter.emit('video.session.startedFromQueue', {
+            clientId: queuedSession.clientId,
             sessionId: queuedSession.sessionId,
-            userId: queuedSession.userId,
-            quality: queuedSession.quality,
-            aiProcessingEnabled: queuedSession.aiProcessingEnabled,
-            maxDuration: queuedSession.maxDuration,
+            metadata,
           });
         } catch (error) {
           this.logger.error(`Failed to start queued session ${queuedSession.sessionId}: ${error}`);
@@ -283,6 +319,11 @@ export class VideoService implements OnModuleInit, OnModuleDestroy {
           if (failedIndex !== -1) {
             this.waitingQueue.splice(failedIndex, 1);
           }
+          this.eventEmitter.emit('video.session.failedFromQueue', {
+            clientId: queuedSession.clientId,
+            sessionId: queuedSession.sessionId,
+            error: error instanceof Error ? error.message : '대기열 세션 시작에 실패했습니다.',
+          });
         }
       }
     } finally {
@@ -428,7 +469,13 @@ export class VideoService implements OnModuleInit, OnModuleDestroy {
       this.sessionDiaries.delete(sessionId);
       this.llmService.clearConversation(sessionId);
 
-      await this.videoS3Service.cleanupSessionFrames(sessionId);
+      // stopVideoStream과 동일한 이유로 S3 정리 실패가 아래 processWaitingQueue()까지
+      // 막으면 안 된다 — activeStreams에서는 이미 지워졌으므로 자리는 실제로 비었다.
+      try {
+        await this.videoS3Service.cleanupSessionFrames(sessionId);
+      } catch (s3Error) {
+        this.logger.error(`세션(${sessionId}) S3 정리 실패, 계속 진행: ${s3Error}`);
+      }
 
       this.logger.log(`Force cleanup completed for session ${sessionId}`);
 
@@ -606,6 +653,14 @@ export class VideoService implements OnModuleInit, OnModuleDestroy {
 
     // Signature verification (if provided)
     if (signature && nonce) {
+      // 서명 검증만으로는 "누가 보냈는지"만 증명될 뿐, 캡처해둔 프레임을 그대로
+      // 다시 보내는 재전송 공격은 못 막는다 — signature는 매번 그대로 유효하기
+      // 때문이다. timestamp 신선도 + nonce 1회성 체크를 같이 해야 재전송을 막는다.
+      if (!this.cryptoService.validateTimestamp(timestamp)) {
+        this.logger.error(`오래된 timestamp - 재전송 공격 의심 (frame ${frameId}, session ${sessionId})`);
+        return;
+      }
+
       const isValid = this.cryptoService.verifySignature(
         { sessionId, frameId, sequenceNumber },
         timestamp,
@@ -614,6 +669,12 @@ export class VideoService implements OnModuleInit, OnModuleDestroy {
       );
       if (!isValid) {
         this.logger.error(`Signature verification failed for frame ${frameId} in session ${sessionId}`);
+        return;
+      }
+
+      const isNonceValid = await this.cryptoService.validateNonce(nonce);
+      if (!isNonceValid) {
+        this.logger.error(`이미 사용된 nonce - 재전송 공격 의심 (frame ${frameId}, session ${sessionId})`);
         return;
       }
     }
@@ -764,7 +825,7 @@ export class VideoService implements OnModuleInit, OnModuleDestroy {
   async processAudioFrame(
     audioFrameDto: AudioFrameDto,
   ): Promise<string | null> {
-    const { sessionId, frameId, audioData } = audioFrameDto;
+    const { sessionId, frameId, audioData, timestamp, sequenceNumber, fileHash, signature, nonce } = audioFrameDto;
 
     if (!this.activeStreams.has(sessionId)) {
       return null;
@@ -775,13 +836,47 @@ export class VideoService implements OnModuleInit, OnModuleDestroy {
       this.logger.warn(`Rate limit exceeded for audio frame in session ${sessionId}`);
       return null;
     }
-    
+
+    const audioBuffer = Buffer.from(audioData, 'base64');
+
+    // File integrity verification (if hash provided) — video-frame과 동일한 정책
+    if (fileHash) {
+      const calculatedHash = this.cryptoService.calculateHash(audioBuffer);
+      if (calculatedHash !== fileHash) {
+        this.logger.error(`오디오 프레임 무결성 검증 실패 (frame ${frameId}, session ${sessionId})`);
+        return null;
+      }
+    }
+
+    // Signature + 재전송 방지 검증 (제공된 경우) — video-frame과 동일한 정책
+    if (signature && nonce) {
+      if (!this.cryptoService.validateTimestamp(timestamp)) {
+        this.logger.error(`오래된 timestamp - 재전송 공격 의심 (audio frame ${frameId}, session ${sessionId})`);
+        return null;
+      }
+
+      const isValid = this.cryptoService.verifySignature(
+        { sessionId, frameId, sequenceNumber },
+        timestamp,
+        nonce,
+        signature,
+      );
+      if (!isValid) {
+        this.logger.error(`오디오 프레임 서명 검증 실패 (frame ${frameId}, session ${sessionId})`);
+        return null;
+      }
+
+      const isNonceValid = await this.cryptoService.validateNonce(nonce);
+      if (!isNonceValid) {
+        this.logger.error(`이미 사용된 nonce - 재전송 공격 의심 (audio frame ${frameId}, session ${sessionId})`);
+        return null;
+      }
+    }
+
     if (!this.speechClient) {
       this.logger.warn('[VideoService] STT Client가 초기화되지 않아 오디오 처리를 건너뜁니다.');
       return null;
     }
-
-    const audioBuffer = Buffer.from(audioData, 'base64');
 
     if (audioBuffer.length < 100) {
       return null;
@@ -936,7 +1031,17 @@ export class VideoService implements OnModuleInit, OnModuleDestroy {
     this.sessionDiaries.delete(sessionId);
     this.llmService.clearConversation(sessionId);
 
-    await this.videoS3Service.cleanupSessionFrames(sessionId);
+    // S3 정리 실패(자격증명/버킷 리전 문제, 일시적 네트워크 장애 등)가 아래 로그와
+    // processWaitingQueue()까지 막으면 안 된다 — activeStreams에서는 이미 이 세션을
+    // 지웠으므로 자리는 실제로 비었는데, 여기서 예외가 던져지면 대기열 처리가 통째로
+    // 스킵돼 대기 중인 다른 사용자가 자리가 났는데도 영원히 승격되지 못한다. 게다가
+    // 이 예외가 게이트웨이까지 전파되면 정상적으로 스트림을 끈 사용자에게도
+    // video-stream-stopped 대신 video-stream-error가 나가는 이중 문제가 있었다.
+    try {
+      await this.videoS3Service.cleanupSessionFrames(sessionId);
+    } catch (error) {
+      this.logger.error(`세션(${sessionId}) S3 정리 실패, 계속 진행: ${error}`);
+    }
     this.logger.log(`[VideoService] 스트림 종료 및 리소스 정리 완료: ${sessionId} (Active sessions: ${this.activeStreams.size})`);
 
     // 세션 종료 후 대기열 처리
@@ -1384,7 +1489,7 @@ export class VideoService implements OnModuleInit, OnModuleDestroy {
           const lambdaStartTime = Date.now();
           this.logger.debug(`[LATENCY] (1) Lambda API 호출 시작... (Attempt: ${attempt})`);
 
-          const response = await axios.post<LambdaResponseData>(apiUrl, requestBody, {
+          const response = await lambdaHttpClient.post<LambdaResponseData>(apiUrl, requestBody, {
             headers,
             timeout: 30000, // 30초 타임아웃
           });
