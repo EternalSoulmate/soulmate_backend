@@ -116,7 +116,10 @@ jobs:
   deploy:
     runs-on: ubuntu-latest
     needs: [test, build]
-    if: github.event_name == 'push' && (github.ref == 'refs/heads/dev' || github.ref == 'refs/heads/main')
+    # EC2가 아직 없는 동안엔 저장소 Variables에 DEPLOY_ENABLED를 안 만들어두거나 false로
+    # 두면 이 잡이 "skipped"로 표시되고 실패하지 않는다. EC2를 마련하면 DEPLOY_ENABLED를
+    # true로 바꾸고 SSH_PRIVATE_KEY/EC2_HOST 시크릿만 등록하면 코드 수정 없이 바로 동작한다.
+    if: vars.DEPLOY_ENABLED == 'true' && github.event_name == 'push' && (github.ref == 'refs/heads/dev' || github.ref == 'refs/heads/main')
     environment:
       name: ${{ github.ref == 'refs/heads/main' && 'production' || 'development' }}
 
