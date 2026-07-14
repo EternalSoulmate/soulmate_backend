@@ -837,7 +837,16 @@ export class VideoService implements OnModuleInit, OnModuleDestroy {
       return null;
     }
 
-    const audioBuffer = Buffer.from(audioData, 'base64');
+    // frameData와 동일하게 base64 문자열/바이너리(Buffer) 둘 다 지원한다.
+    let audioBuffer: Buffer;
+    if (typeof audioData === 'string') {
+      audioBuffer = Buffer.from(audioData, 'base64');
+    } else if (Buffer.isBuffer(audioData)) {
+      audioBuffer = audioData;
+    } else {
+      this.logger.warn(`Invalid audio data type for frame ${frameId}`);
+      return null;
+    }
 
     // File integrity verification (if hash provided) — video-frame과 동일한 정책
     if (fileHash) {

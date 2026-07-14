@@ -188,6 +188,35 @@ Lambda 감정분석이 실패해도 영상 업로드 자체는 성공으로 처�
 
 ---
 
-## 12. 요약
+## 12. 프론트엔드 연동 검증 및 통신 최적화 (2026-07-14)
+
+백엔드 하드닝이 끝난 뒤, 실제 프론트엔드(`soulmate_frontend`)가 바뀐 API/소켓 계약을 제대로 따라오고 있는지 별도 세션에서 점검했다. 코드 대조뿐 아니라 `docker-compose`로 Postgres/Redis/API 서버를 실제로 띄워 회원가입→이메일 인증→로그인→일기 생성→캘린더 조회까지 실제 요청/응답으로 재현했다(AWS S3·Lambda·Google STT·Gemini는 실 자격증명이 없어 재현 대상에서 제외, 대신 소스코드 대조 + 소켓 프로토콜 직접 호출로 검증).
+
+### 12.1 실제 연동 테스트로만 드러난 프론트-백엔드 계약 불일치
+
+- **영상 소켓 handshake 인증 누락**: `video.gateway.ts`의 `handleConnection`이 `client.handshake.auth.token`을 요구하는데, 프론트가 토큰 없이 `io()`를 호출하고 있어 모든 영상 세션이 연결 즉시 거부되고 있었다(`connection-error`).
+- **`VideoFrameDto.frameData`가 문자열만 허용**하는데 프론트는 `ArrayBuffer`를 보내고 있어 영상 프레임이 매번 검증 실패로 버려지고 있었다 — 실제로 소켓 프로토콜을 직접 호출해보기 전까지는 "프레임을 보내고는 있으니 동작하는 줄" 알 수 있는 방법이 없었다.
+- **회원가입 순서 문제**: `UsersService.createUser`는 계정을 `isVerified: false`로 먼저 만들고, `POST /users/email`의 `UPDATE users SET isVerified = true WHERE email = ?`는 그 User 행이 이미 존재해야만 효과가 있다. 프론트가 "이메일 인증 → 그 다음 가입" 순서로 되어 있으면 인증 시점에 UPDATE 대상 행이 없어 조용히 no-op으로 지나가고, 가입은 되지만 로그인은 영원히 `이메일 인증이 필요합니다`(401)로 막힌다. 실제로 Redis에서 인증 코드를 직접 꺼내 이 시나리오를 끝까지 재현해서 확인했다.
+- 이상 세 가지는 모두 백엔드 로직 자체는 의도대로 동작했고, 프론트가 그 계약을 따라오지 못해 생긴 문제라 프론트 쪽에서 수정했다.
+
+### 12.2 영상/음성 프레임 바이너리 전송 (base64 → Buffer)
+
+`VideoFrameDto.frameData`/`AudioFrameDto.audioData`를 점검하는 과정에서, `VideoService.processVideoFrame`은 이미 `typeof frameData === 'string'`(base64)과 `Buffer.isBuffer(frameData)`(바이너리) 두 입력을 모두 처리하도록 짜여 있었는데, `processAudioFrame`은 `Buffer.from(audioData, 'base64')`로 문자열만 가정하고 있었고, 무엇보다 두 DTO 모두 `@IsString()`으로 막혀 있어 서비스가 준비해둔 바이너리 경로 자체가 도달 불가능한 죽은 코드였다.
+
+- `video.dto.ts`: `frameData`/`audioData`를 문자열 또는 `Buffer`를 모두 허용하는 커스텀 class-validator 데코레이터(`IsStringOrBuffer`)로 변경
+- `video.service.ts`: `processAudioFrame`에 `processVideoFrame`과 동일한 문자열/Buffer 분기 추가
+- 프론트(`RecordingPage.jsx`): `canvas.toDataURL()`/`FileReader.readAsDataURL()`로 base64 문자열을 만들던 것을 `Blob.arrayBuffer()`로 바로 바이너리를 전송하도록 변경, Socket.IO가 바이너리 첨부를 그대로 전달
+
+base64는 원본 대비 4/3배(약 33%) 커지는 것이 인코딩 방식 자체의 수학적 특성이다(실측한 것은 아니고 인코딩 정의상 항상 성립). 이 채널은 세션당 150ms(영상)·5초(음성) 주기로 세션이 살아있는 내내 계속 나가는, 이 서비스에서 가장 트래픽이 큰 통신 경로라 절감 효과가 크다.
+
+검증은 세 단계로 했다: ① 변경 후 유닛테스트 603개/타입체크 재실행(전부 통과), ② `socket.io-client`로 실제 로그인 토큰을 받아 바이너리 프레임을 직접 백엔드로 전송해 `video-frame-error`/`audio-frame-error`가 발생하지 않고 세션 시작→상태조회→종료가 정상 처리되는지 확인, ③ 실제 브라우저(가짜 카메라 장치)로 로그인부터 영상 세션 시작까지 전체 플로우를 재현해 화면으로 확인.
+
+### 12.3 소켓 연결 방식
+
+프론트가 `transports: ['websocket', 'polling']`로 연결해 매번 폴링으로 먼저 붙었다가 웹소켓으로 승격하는 핸드셰이크를 거치고 있었다. 대상 브라우저가 전부 웹소켓을 지원하므로 `['websocket']`만 남겨 초기 연결 왕복을 줄였다(백엔드 `VideoGateway`는 전송 방식을 강제하지 않으므로 서버 쪽 변경은 없음).
+
+---
+
+## 13. 요약
 
 실시간 소켓 통신, 비동기 큐 기반 미디어 처리, 외부 AI API 연동, JWT/Redis 기반 인증, PostgreSQL 동시성 제어까지 백엔드 전 영역을 설계·구현했고, 코드 리뷰·타입 체크·e2e 테스트·실제 배포·부하 테스트라는 서로 다른 검증 수단을 통해 각 수단이 아니면 발견할 수 없는 종류의 버그(로직 오류, 인프라 설정 불일치, 동시성/레이스 컨디션, 트래픽 규모에서만 드러나는 리소스 고갈)를 각각 찾아 해결했다. 테스트 실행 자체가 불가능하던 상태에서 603개 테스트·95% 커버리지로, 배포 시 즉시 크래시하던 상태에서 정상 기동으로, 취약점 64건에서 10건으로 — 위 수치들은 모두 이번에 직접 재실행해 확인한 결과다.
