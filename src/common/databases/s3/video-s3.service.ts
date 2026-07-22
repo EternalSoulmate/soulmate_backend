@@ -1,6 +1,7 @@
 import { Injectable, Logger, Inject } from '@nestjs/common';
 import { PutObjectCommand, S3Client, ListObjectsV2Command, DeleteObjectsCommand } from '@aws-sdk/client-s3';
 import { S3Connection, DEFAULT_AWS_REGION } from './s3Connect';
+import { CryptoService } from '../../security/crypto.service';
 
 @Injectable()
 export class VideoS3Service {
@@ -10,6 +11,7 @@ export class VideoS3Service {
 
   constructor(
     @Inject(S3Connection) private readonly s3Connection: S3Connection,
+    private readonly cryptoService: CryptoService,
   ) {
     const bucketName = process.env.S3_BUCKET_NAME;
     if (!bucketName) {
@@ -32,17 +34,23 @@ export class VideoS3Service {
   ): Promise<string> {
     try {
       this.logger.debug(`영상 세그먼트 업로드 시작: ${sessionId} 세그먼트 ${segmentNumber} -> ${startTimestamp} ~ ${endTimestamp}`);
-      
+
       const fileName = `segment_${segmentNumber}_${startTimestamp}_${endTimestamp}.${format}`;
       const key = `video/${sessionId}/segments/${fileName}`;
 
-      this.logger.debug(`📁 S3 키: ${key}, 파일 크기: ${videoBuffer.length} bytes`);
+      // 얼굴이 담긴 원본 영상을 평문으로 S3에 두지 않도록, 업로드 전 AES-256-GCM으로
+      // 암호화한다. 이 영상 세그먼트는 사용자에게 재생 URL로 노출되지 않고
+      // Lambda 감정분석 job에서만 s3://.. 로 내려받아 쓰므로(video.service.ts의
+      // callLambdaForAnalysisSegment), 복호화는 Lambda 쪽에서 iv/authTag 메타데이터로 수행한다.
+      const { encrypted, iv, authTag } = this.cryptoService.encryptBuffer(videoBuffer);
+
+      this.logger.debug(`📁 S3 키: ${key}, 파일 크기(암호화 전): ${videoBuffer.length} bytes`);
 
       const command = new PutObjectCommand({
         Bucket: this.bucketName,
         Key: key,
-        Body: videoBuffer,
-        ContentType: `video/${format}`,
+        Body: encrypted,
+        ContentType: 'application/octet-stream',
         // AWS SDK가 업로드 전 클라이언트 쪽에서 체크섬을 계산해 같이 보내고,
         // S3가 서버에서 받은 바이트로 직접 재계산해서 비교한다 — 안 맞으면
         // 업로드 자체가 실패한다. 전송 중 손상을 우리가 따로 해시 대조 코드를
@@ -54,6 +62,9 @@ export class VideoS3Service {
           startTimestamp: startTimestamp.toString(),
           endTimestamp: endTimestamp.toString(),
           duration: ((endTimestamp - startTimestamp) / 1000).toString(),
+          encrypted: 'aes-256-gcm',
+          iv,
+          authtag: authTag,
         },
       });
 
@@ -82,17 +93,22 @@ export class VideoS3Service {
 
       this.logger.debug(`AI 분석용 프레임 업로드 시작: ${sessionId}/${frameId}`);
 
+      const { encrypted, iv, authTag } = this.cryptoService.encryptBuffer(frameBuffer);
+
       const command = new PutObjectCommand({
         Bucket: this.bucketName,
         Key: key,
-        Body: frameBuffer,
-        ContentType: 'image/jpeg',
+        Body: encrypted,
+        ContentType: 'application/octet-stream',
         ChecksumAlgorithm: 'SHA256',
         Metadata: {
           sessionId: sessionId,
           frameId: frameId,
           timestamp: timestamp.toString(),
           purpose: 'ai-analysis',
+          encrypted: 'aes-256-gcm',
+          iv,
+          authtag: authTag,
         },
       });
 

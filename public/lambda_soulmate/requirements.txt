@@ -5,3 +5,4 @@ requests==2.31.0
 onnxruntime==1.16.3
 scrfd==0.2.1
 Pillow
+cryptography==42.0.5

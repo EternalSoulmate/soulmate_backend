@@ -8,8 +8,30 @@ import boto3
 from urllib.parse import urlparse
 from urllib3.util import connection as urllib3_connection
 from typing import Dict, Union
+from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
 s3_client = boto3.client("s3")
+
+
+def _get_encryption_key() -> bytes:
+    """backend의 CryptoService.encryptBuffer()와 동일한 방식(UTF-8 바이트를 32바이트로
+    자르는 방식)으로 키를 파생한다 — 두 쪽이 서로 다른 키 파생 방식을 쓰면 authTag 검증이
+    항상 실패한다."""
+    encryption_key = os.environ.get("ENCRYPTION_KEY")
+    if not encryption_key or len(encryption_key) < 32:
+        raise RuntimeError(
+            "ENCRYPTION_KEY environment variable is required and must be at least 32 characters"
+        )
+    return encryption_key.encode("utf-8")[:32]
+
+
+def _decrypt_aes_256_gcm(ciphertext: bytes, iv_hex: str, auth_tag_hex: str) -> bytes:
+    key = _get_encryption_key()
+    nonce = bytes.fromhex(iv_hex)
+    auth_tag = bytes.fromhex(auth_tag_hex)
+    # Node의 crypto 모듈은 암호문과 authTag를 분리해서 다루지만, AESGCM(RFC 5116 스타일
+    # AEAD 인터페이스)은 암호문 뒤에 태그가 붙어있는 하나의 블롭을 기대한다.
+    return AESGCM(key).decrypt(nonce, ciphertext + auth_tag, None)
 
 
 def _assert_safe_url(url: str) -> str:
@@ -91,14 +113,31 @@ def download_file_from_url(url: str, local_path: str) -> str:
 # ⭐️ 누락된 함수 1: S3 버킷에서 파일 다운로드 (lambda_function.py에서 필요함)
 # ----------------------------------------------------------------------
 def download_file_from_s3(bucket_name: str, key: str, local_path: str) -> None:
-    """S3 버킷에서 파일을 다운로드합니다."""
+    """S3 버킷에서 파일을 다운로드합니다.
+
+    backend(VideoS3Service)가 얼굴이 담긴 영상/프레임을 업로드할 때 AES-256-GCM으로
+    암호화하면서 iv/authTag를 오브젝트 메타데이터에 함께 저장해둔다. 그 메타데이터가
+    있으면 암호화된 것으로 간주해 여기서 복호화하고, 없으면(AI 모델 파일 등 원래부터
+    암호화 대상이 아닌 객체) 받은 그대로 저장한다 — 같은 함수가 두 경우 모두를 처리한다.
+    """
     # 디렉토리가 없으면 생성 (Lambda /tmp에 필요)
-    os.makedirs(os.path.dirname(local_path), exist_ok=True) 
+    os.makedirs(os.path.dirname(local_path), exist_ok=True)
     print(f"Downloading s3://{bucket_name}/{key} to {local_path}")
-    
-    # boto3 S3 클라이언트의 download_file 메서드 사용
-    s3_client.download_file(bucket_name, key, local_path) 
-    print("Download successful.")
+
+    response = s3_client.get_object(Bucket=bucket_name, Key=key)
+    body = response["Body"].read()
+    metadata = response.get("Metadata", {})
+    iv_hex = metadata.get("iv")
+    auth_tag_hex = metadata.get("authtag")
+
+    if iv_hex and auth_tag_hex:
+        body = _decrypt_aes_256_gcm(body, iv_hex, auth_tag_hex)
+        print("Download + decrypt (AES-256-GCM) successful.")
+    else:
+        print("Download successful (object was not encrypted).")
+
+    with open(local_path, "wb") as f:
+        f.write(body)
 
 # ----------------------------------------------------------------------
 # ⭐️ 누락된 함수 2: JSON 결과 S3에 업로드 (lambda_function.py에서 필요함)

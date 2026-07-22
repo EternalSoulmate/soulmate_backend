@@ -179,13 +179,51 @@ export class CryptoService {
       throw new Error('ENCRYPTION_KEY environment variable is required and must be at least 32 characters');
     }
     const key = Buffer.from(encryptionKey, 'utf8').slice(0, 32);
-    
+
     const decipher = createDecipheriv(algorithm, key, Buffer.from(iv, 'hex'));
     decipher.setAuthTag(Buffer.from(authTag, 'hex'));
-    
+
     let decrypted = decipher.update(encrypted, 'hex', 'utf8');
     decrypted += decipher.final('utf8');
-    
+
     return decrypted;
+  }
+
+  private getEncryptionKey(): Buffer {
+    const encryptionKey = process.env.ENCRYPTION_KEY;
+    if (!encryptionKey || encryptionKey.length < 32) {
+      throw new Error('ENCRYPTION_KEY environment variable is required and must be at least 32 characters');
+    }
+    return Buffer.from(encryptionKey, 'utf8').slice(0, 32);
+  }
+
+  /**
+   * Encrypt binary data (video segments, face frames, etc.) using AES-256-GCM.
+   * encrypt()/decrypt() round-trip through a UTF-8 string, which corrupts any
+   * byte sequence that isn't valid UTF-8 — this operates on raw Buffers end-to-end
+   * (no base64 step) so it's safe for arbitrary binary payloads and doesn't pay
+   * the ~33% base64 size overhead on top of already-large video segments.
+   */
+  encryptBuffer(plaintext: Buffer): { encrypted: Buffer; iv: string; authTag: string } {
+    const key = this.getEncryptionKey();
+    const iv = randomBytes(16);
+
+    const cipher = createCipheriv('aes-256-gcm', key, iv);
+    const encrypted = Buffer.concat([cipher.update(plaintext), cipher.final()]);
+    const authTag = cipher.getAuthTag();
+
+    return { encrypted, iv: iv.toString('hex'), authTag: authTag.toString('hex') };
+  }
+
+  /**
+   * Decrypt binary data produced by encryptBuffer().
+   */
+  decryptBuffer(encrypted: Buffer, iv: string, authTag: string): Buffer {
+    const key = this.getEncryptionKey();
+
+    const decipher = createDecipheriv('aes-256-gcm', key, Buffer.from(iv, 'hex'));
+    decipher.setAuthTag(Buffer.from(authTag, 'hex'));
+
+    return Buffer.concat([decipher.update(encrypted), decipher.final()]);
   }
 }

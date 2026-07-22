@@ -189,4 +189,48 @@ describe('CryptoService', () => {
       );
     });
   });
+
+  describe('encryptBuffer / decryptBuffer', () => {
+    beforeEach(() => {
+      process.env.ENCRYPTION_KEY = 'c'.repeat(32);
+    });
+
+    it('round-trips arbitrary binary data (not just valid UTF-8)', () => {
+      // 0x80~0xFF 범위를 포함한 바이트는 UTF-8로 해석 불가능한 시퀀스를 만든다 —
+      // encrypt()/decrypt()가 쓰는 문자열 왕복 방식이라면 여기서 깨진다.
+      const binaryData = Buffer.from([0x00, 0xff, 0x80, 0x81, 0x10, 0xfe, 0x00, 0x01]);
+
+      const { encrypted, iv, authTag } = cryptoService.encryptBuffer(binaryData);
+      const decrypted = cryptoService.decryptBuffer(encrypted, iv, authTag);
+
+      expect(decrypted).toEqual(binaryData);
+    });
+
+    it('produces ciphertext the same length as the plaintext (no base64 bloat)', () => {
+      const plaintext = Buffer.alloc(1000, 0x42);
+
+      const { encrypted } = cryptoService.encryptBuffer(plaintext);
+
+      expect(encrypted.length).toBe(plaintext.length);
+    });
+
+    it('fails to decrypt when the auth tag does not match (tampering detected)', () => {
+      const plaintext = Buffer.from('face video segment bytes');
+      const { encrypted, iv, authTag } = cryptoService.encryptBuffer(plaintext);
+      const tamperedAuthTag = Buffer.from(authTag, 'hex');
+      tamperedAuthTag[0] ^= 0xff;
+
+      expect(() =>
+        cryptoService.decryptBuffer(encrypted, iv, tamperedAuthTag.toString('hex')),
+      ).toThrow();
+    });
+
+    it('throws when ENCRYPTION_KEY is missing', () => {
+      delete process.env.ENCRYPTION_KEY;
+
+      expect(() => cryptoService.encryptBuffer(Buffer.from('data'))).toThrow(
+        'ENCRYPTION_KEY environment variable is required',
+      );
+    });
+  });
 });
