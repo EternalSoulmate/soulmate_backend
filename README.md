@@ -1,5 +1,7 @@
 # 소울메이트 백엔드 아키텍처 문서
 
+<p align="center"><img src="docs/images/preview.png" width="360" alt="소울메이트 서비스 화면"></p>
+
 ## 1. 전체 아키텍처 개요
 
 소울메이트 백엔드는 NestJS 기반의 TypeScript 서버로, 실시간 비디오 스트리밍, AI 기반 감정 분석, 일기 생성 기능을 제공합니다.
